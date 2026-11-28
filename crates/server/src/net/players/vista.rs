@@ -199,12 +199,7 @@ impl PlayerListener {
         let world = self.players.objects();
         self.collected_markers
             .retain(|(scene, _)| world.get(*scene).is_some());
-        for spot in content
-            .volumes
-            .collectibles
-            .iter()
-            .filter(|s| s.prompt.is_some())
-        {
+        for spot in &content.volumes.collectibles {
             let Some((scene, selector)) =
                 world.scene_endpoint(spot.collected.scene_key, spot.collected.serializer)
             else {

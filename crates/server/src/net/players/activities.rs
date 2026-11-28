@@ -22,9 +22,110 @@ use nfs_protocol::world::{
 /// Bound on tracked (participant, volume) crossings.
 const MAX_INSIDE: usize = 4096;
 
-pub(super) type Inside = BTreeMap<(u16, Site), bool>;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Presence {
+    pub inside: bool,
+    // Identifies a continuous visit, even if exit and re-entry share a frame.
+    visit: u64,
+}
+pub(super) type Inside = BTreeMap<(u16, Site), Presence>;
+
+#[derive(Clone, Debug)]
+pub(super) struct DonutRun {
+    site: Site,
+    visit: u64,
+    detector: nfs_world::scoring::donut::Node,
+}
 
 impl PlayerListener {
+    /// Advance the placed query only for accepted motion of its participant's car.
+    pub(super) fn advance_donut(
+        &self,
+        participant: u16,
+        car: u16,
+        vehicle: &nfs_world::scoring::interpreter::Vehicle,
+        elapsed: f32,
+        run: &mut Option<DonutRun>,
+    ) -> Result<Option<super::super::items::story::Request>, replication::Error> {
+        let connection = HOST_SELECTOR as u8;
+        if self.world_cars.get(&car) != Some(&(participant, true))
+            || !self
+                .players
+                .owns_participant_vehicle(connection, self.persona, participant, car)
+        {
+            *run = None;
+            return Ok(None);
+        }
+        let [right, up, forward, position] = vehicle.transform;
+        let mut matches = self
+            .prologue
+            .iter()
+            .flat_map(|p| &p.volumes.collectibles)
+            .filter_map(|spot| {
+                let query = spot.donut?;
+                let presence = self.activity_inside.get(&(participant, spot.volume))?;
+                (presence.inside
+                    && self.world_volumes.member(participant, spot.volume)
+                    && spot.bounds.contains(position))
+                .then_some((spot, query, presence.visit))
+            });
+        let (Some((spot, query, visit)), None) = (matches.next(), matches.next()) else {
+            *run = None;
+            return Ok(None);
+        };
+        let Some(current) = run
+            .as_mut()
+            .filter(|r| r.site == spot.volume && r.visit == visit)
+        else {
+            // The preceding sample may have been outside this visit.
+            *run = Some(DonutRun {
+                site: spot.volume,
+                visit,
+                detector: Default::default(),
+            });
+            return Ok(None);
+        };
+        let sample = nfs_world::scoring::donut::Sample {
+            basis: [right, up, forward],
+            velocity: vehicle.velocity,
+            angular_velocity: vehicle.angular_velocity,
+        };
+        if !current
+            .detector
+            .step(query, sample, elapsed)
+            .map_err(|_| replication::Error::Shape)?
+        {
+            return Ok(None);
+        }
+        let key = nfs_services::persistent::key(&spot.id.to_ascii_lowercase());
+        if self.spot_collected(&spot.id)
+            || self.collectible_in_flight == Some(key)
+            || self
+                .story_pending
+                .iter()
+                .any(|r| r.collectible_key() == Some(key))
+        {
+            return Ok(None);
+        }
+        let player_index = self
+            .players
+            .runtime_index(connection, self.persona, participant)
+            .ok_or(replication::Error::UnknownObject)?;
+        let progression = self
+            .progression
+            .clone()
+            .ok_or(replication::Error::Unsupported)?;
+        tracing::info!(participant, spot=%spot.id, "completed donut in collectible volume");
+        Ok(Some(super::super::items::story::Request {
+            participant,
+            player_index: player_index.into(),
+            progression,
+            action: super::super::items::story::Action::Collectible {
+                spot: nfs_services::collectibles::Spot { key, part: None },
+                message: None,
+            },
+        }))
+    }
     /// Use the staged world so an accepted movement update in the same frame counts.
     pub(super) fn at_collectible(
         players: &Players,
@@ -179,12 +280,23 @@ impl PlayerListener {
             );
             return Ok(true);
         }
-        let previous = inside.insert((participant, site), crossing.inside);
+        let previous = inside.get(&(participant, site)).copied();
+        if previous.is_some_and(|p| p.inside == crossing.inside) {
+            return Ok(true);
+        }
+        let visit = previous
+            .map_or(0, |p| p.visit)
+            .checked_add(1)
+            .ok_or(replication::Error::Bound)?;
+        inside.insert(
+            (participant, site),
+            Presence {
+                inside: crossing.inside,
+                visit,
+            },
+        );
         if inside.len() > MAX_INSIDE {
             return Err(replication::Error::Bound);
-        }
-        if previous == Some(crossing.inside) {
-            return Ok(true);
         }
         if let Some(spots) = self
             .prologue
@@ -196,7 +308,7 @@ impl PlayerListener {
             tracing::info!(participant, spot=%spot.id, inside=crossing.inside, "collectible volume crossing");
             if let Some(prompt) = spot.prompt {
                 let collected = self.spot_collected(&spot.id);
-                if !collected && (crossing.inside || previous == Some(true)) {
+                if !collected && (crossing.inside || previous.is_some_and(|p| p.inside)) {
                     let world = players.objects();
                     let (scene, selector) = world
                         .scene_endpoint(prompt.scene_key, prompt.serializer)

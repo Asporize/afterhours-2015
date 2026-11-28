@@ -68,6 +68,7 @@ const MAX_ENTITIES: usize = 2;
 #[derive(Clone, Debug)]
 pub(super) struct Live {
     pub car: u16,
+    donut: Option<activities::DonutRun>,
     /// Data acquisition, then the free-roam or the event driving-style
     /// participant.
     pub entities: Vec<Entity>,
@@ -1007,6 +1008,9 @@ impl PlayerListener {
             .position(|e| e.which == which)
             .ok_or(replication::Error::Shape)?;
         let entity = live.entities.remove(position);
+        if which == Which::Scoring {
+            live.donut = None;
+        }
         if live.entities.is_empty() {
             let car = live.car;
             state.live.remove(&participant);
@@ -1074,6 +1078,7 @@ impl PlayerListener {
             participant,
             Live {
                 car,
+                donut: None,
                 entities: Vec::with_capacity(MAX_ENTITIES),
                 last_ms: now_ms,
             },
@@ -1466,6 +1471,7 @@ impl PlayerListener {
             )?;
         }
         let reported = std::mem::take(&mut state.reported);
+        let mut donut_requests = Vec::new();
         let participants: Vec<u16> = state.live.keys().copied().collect();
         for participant in participants {
             let (car, last_ms) = {
@@ -1492,6 +1498,30 @@ impl PlayerListener {
                 .iter()
                 .map(|e| e.which)
                 .collect();
+            let run = &mut state
+                .live
+                .get_mut(&participant)
+                .expect("current live participant")
+                .donut;
+            if kinds.contains(&Which::Scoring)
+                && let Some(vehicle) = &inputs.vehicle
+            {
+                if (now_ms - last_ms) as f32 > MAX_TICK_SECONDS * 1000.0 {
+                    *run = None;
+                }
+                if let Some(request) =
+                    self.advance_donut(participant, car, vehicle, covered, run)?
+                    && !donut_requests
+                        .iter()
+                        .any(|r: &crate::net::items::story::Request| {
+                            r.collectible_key() == request.collectible_key()
+                        })
+                {
+                    donut_requests.push(request);
+                }
+            } else {
+                *run = None;
+            }
             for sample in transitions {
                 if let Some(vehicle) = inputs.vehicle.as_mut() {
                     vehicle.nos = Some(sample);
@@ -1663,6 +1693,10 @@ impl PlayerListener {
             .replies
             .iter()
             .any(|reply| matches!(reply, HostRpc::Event(_)));
+        if donut_requests.len() > MAX_PENDING.saturating_sub(self.story_pending.len()) {
+            return Err(replication::Error::Bound);
+        }
+        self.story_pending.extend(donut_requests);
         self.players = players;
         if !state.held.is_empty() {
             // Wait for the commit (released by `release_award`).

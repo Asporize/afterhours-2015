@@ -447,6 +447,10 @@ fn completed_donor_rewards_can_be_claimed_or_sold_once_after_restart() {
         part: Some([4; 16]),
     };
     let second = Spot { key: 36, ..donor };
+    let donut = Spot {
+        key: key("donut_test"),
+        part: None,
+    };
     let repo = SqliteRepository::open_owned_directory(&directory).unwrap();
     let session = init(&repo, account);
     init(&repo, who(2));
@@ -476,22 +480,14 @@ fn completed_donor_rewards_can_be_claimed_or_sold_once_after_restart() {
     assert!(pickup());
     assert!(!pickup());
     assert!(complete(&repo, account, &c, second, Timestamp(4)).unwrap());
-    assert!(
-        complete(
-            &repo,
-            account,
-            &c,
-            Spot {
-                key: 37,
-                part: None
-            },
-            Timestamp(4)
-        )
-        .unwrap()
-    );
+    assert!(complete(&repo, account, &c, donut, Timestamp(4)).unwrap());
     drop(repo);
     let repo = SqliteRepository::open_owned_directory(&directory).unwrap();
     let saved = repo.snapshot(account).unwrap();
+    assert_eq!(
+        saved.tables[&key("CollectiblesTable")].rows[&u64::from(donut.key)][&key("Collected")],
+        nfs_storage::tables::Value::Int(1)
+    );
     let messages = crate::messages::rows(&saved.tables, crate::messages::UNDERGROUND).unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].hash, 42);
@@ -544,7 +540,7 @@ fn completed_donor_rewards_can_be_claimed_or_sold_once_after_restart() {
             .unwrap()
             .replayed
     );
-    for spot in [donor, second] {
+    for spot in [donor, second, donut] {
         assert!(!complete(&repo, account, &c, spot, Timestamp(7)).unwrap());
     }
     assert_eq!(repo.snapshot(account).unwrap(), sold.snapshot);

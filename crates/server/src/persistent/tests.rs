@@ -36,7 +36,11 @@ use serde_json::json;
 pub(crate) fn content() -> Json {
     let tables: Vec<_> = REQUIRED.iter().map(|&(table, secondary, count)| {
         let columns: Vec<_> = (0..count).map(|i| {
-            let name = if table == GARAGE { GARAGE_COLUMNS[i].to_string() } else { format!("Column{i}") };
+            let name = match table {
+                GARAGE => GARAGE_COLUMNS[i].to_string(),
+                "CollectiblesTable" => "Collected".to_string(),
+                _ => format!("Column{i}"),
+            };
             json!({"key":key(&name), "name":name, "value_type":if table == GARAGE {"string"} else {"int"},"default":"0"})
         }).collect();
         json!({"name":table,"key":key(table),"secondary_key":secondary,"using_stores":secondary.is_none(),"write_whole_rows":false,"columns":columns})

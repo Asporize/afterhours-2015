@@ -2735,21 +2735,21 @@ impl Listener for PlayerListener {
 
                     let key = nfs_services::persistent::key(&placement.id.to_ascii_lowercase());
                     if !self.world_volumes.member(*participant, placement.volume)
-                        || activity_inside.get(&(*participant, placement.volume)) != Some(&true)
+                        || !activity_inside
+                            .get(&(*participant, placement.volume))
+                            .is_some_and(|v| v.inside)
                         || self.spot_collected(&placement.id)
                         || self.collectible_in_flight == Some(key)
                         || story_pending
                             .iter()
                             .any(|request| request.collectible_key() == Some(key))
-                        || !placement.bounds.as_ref().is_some_and(|bounds| {
-                            Self::at_collectible(
-                                &players,
-                                &world_cars,
-                                self.persona,
-                                *participant,
-                                bounds,
-                            )
-                        })
+                        || !Self::at_collectible(
+                            &players,
+                            &world_cars,
+                            self.persona,
+                            *participant,
+                            &placement.bounds,
+                        )
                     {
                         continue;
                     }

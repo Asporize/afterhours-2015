@@ -152,8 +152,8 @@ impl WorldVolumes {
                 || !self.spots.contains(&spot.volume)
                 || spot.prompt.is_some() != (kind != Kind::Donut)
                 || spot.accept.is_some() != spot.prompt.is_some()
-                || spot.bounds.is_some() != spot.prompt.is_some()
-                || spot.bounds.is_some_and(|bounds| !bounds.valid())
+                || !spot.bounds.valid()
+                || spot.donut.is_some() != (kind == Kind::Donut)
             {
                 return Err(bad());
             }

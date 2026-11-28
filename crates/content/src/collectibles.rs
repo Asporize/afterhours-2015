@@ -88,8 +88,9 @@ pub struct Placement {
     pub id: String,
     pub volume: crate::events::discovery::Endpoint,
     pub donor: Option<Donor>,
-    /// Installed interaction volume for spots with a prompt.
-    pub bounds: Option<Bounds>,
+    /// Query installed on the participant logic spawned by this spot's game mode.
+    pub donut: Option<nfs_world::scoring::donut::Configuration>,
+    pub bounds: Bounds,
     /// Set membership controlling the local interaction prompt.
     pub prompt: Option<crate::events::discovery::Endpoint>,
     /// Local participant event belonging to this placed interactive spot.
@@ -263,10 +264,8 @@ impl AssetIndex {
                 };
                 let interactive = message_hash.is_some()
                     || node.site.key.0 == "gameplay/collectibles/vistaprefab";
-                let bounds = interactive
-                    .then(|| Bounds::read(&mut graph, &node.site))
-                    .transpose()?;
-                let mut endpoint = |class: &str| {
+                let bounds = Bounds::read(&mut graph, &node.site)?;
+                let sibling = |class: &str| {
                     let mut matches = nodes.iter().filter(|n| {
                         n.object.class == class
                             && n.site.parents == node.site.parents
@@ -274,11 +273,21 @@ impl AssetIndex {
                     });
                     let site = &matches
                         .next()
-                        .ok_or_else(|| bad("missing collectible serializer"))?
+                        .ok_or_else(|| bad("missing placed collectible entity"))?
                         .site;
                     if matches.next().is_some() {
-                        return Err(bad("ambiguous collectible serializer"));
+                        return Err(bad("ambiguous placed collectible entity"));
                     }
+                    Ok(site)
+                };
+                let donut = if node.site.key.0 == "gameplay/collectibles/donutprefab" {
+                    let launcher = sibling("SimpleGameModeLauncherEntityData")?;
+                    Some(donut_configuration(&mut graph, launcher)?)
+                } else {
+                    None
+                };
+                let mut endpoint = |class: &str| -> Result<Endpoint, Error> {
+                    let site = sibling(class)?;
                     let (scene_key, serializer) = lookup.endpoint(&mut graph, site)?;
                     Ok(Endpoint {
                         scene_key,
@@ -308,6 +317,7 @@ impl AssetIndex {
                     prompt,
                     accept,
                     donor,
+                    donut,
                     bounds,
                     volume: endpoint("VolumeParticipantSetFilterEntityData")?,
                     collected: endpoint("BoolPropertyClientNotificationEntityData")?,
@@ -323,9 +333,111 @@ impl AssetIndex {
     }
 }
 
+/// Follow the placed launcher and spawner references. The prefab also has a
+/// set-controlled spawner responsible for membership, with a different logic.
+fn donut_configuration<S: crate::graph::Source>(
+    graph: &mut crate::graph::Graph<S>,
+    launcher: &crate::graph::Site,
+) -> Result<nfs_world::scoring::donut::Configuration, Error> {
+    let mut blueprint_node =
+        |source: &crate::graph::Site, field: &str, blueprint_class: &str, class: &str| {
+            let (blueprint, index) = graph.target_field(source, field)?;
+            let root = crate::graph::Site::root(&blueprint);
+            if index != root.key.1 || graph.object(&root)?.class != blueprint_class {
+                return Err(crate::graph::bad("unexpected donut blueprint"));
+            }
+            let mut nodes = graph
+                .read(root)?
+                .into_iter()
+                .filter(|n| n.object.class == class);
+            let node = nodes
+                .next()
+                .ok_or_else(|| crate::graph::bad(&format!("missing donut {class}")))?;
+            if nodes.next().is_some() {
+                return Err(crate::graph::bad(&format!("ambiguous donut {class}")));
+            }
+            Ok(node)
+        };
+    let spawner = blueprint_node(
+        launcher,
+        "GameMode",
+        "GameModeBlueprint",
+        "ParticipantLogicSpawnerEntityData",
+    )?;
+    let query = blueprint_node(
+        &spawner.site,
+        "ParticipantLogicBlueprint",
+        "ParticipantLogicBlueprint",
+        crate::scoring::donut::CLASS,
+    )?;
+    crate::scoring::donut::compile(&query.object)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placed_donut_uses_the_query_spawned_by_its_game_mode() {
+        use crate::graph::{
+            Graph, Site,
+            tests::{Memory, local, ptr},
+        };
+        let mut data = Memory::default();
+        data.put(
+            "a",
+            0,
+            "SimpleGameModeLauncherEntityData",
+            &[("GameMode", ptr("b", 0))],
+        );
+        data.put(
+            "b",
+            0,
+            "GameModeBlueprint",
+            &[("Objects", Value::Array(vec![local(1), local(2)]))],
+        );
+        data.put(
+            "b",
+            1,
+            "ParticipantLogicSpawnerSetControlledEntityData",
+            &[("ParticipantLogicBlueprint", Value::Pointer(Pointer::Null))],
+        );
+        data.put(
+            "b",
+            2,
+            "ParticipantLogicSpawnerEntityData",
+            &[("ParticipantLogicBlueprint", ptr("c", 0))],
+        );
+        data.put(
+            "c",
+            0,
+            "ParticipantLogicBlueprint",
+            &[("Objects", Value::Array(vec![local(1)]))],
+        );
+        data.put(
+            "c",
+            1,
+            crate::scoring::donut::CLASS,
+            &[
+                ("MinLinearVelocity", Value::Float32(4.)),
+                ("MaxLinearVelocity", Value::Float32(33.)),
+                ("DonutScaleThreshold", Value::Float32(0.65)),
+                ("TimeInDonutThreshold", Value::Float32(0.25)),
+                ("AllowDonutsInReverse", Value::Bool(true)),
+            ],
+        );
+        let launcher = Site::root("a");
+        let config = donut_configuration(&mut Graph::new(&mut data), &launcher).unwrap();
+        assert_eq!(config.donut_scale_threshold, 0.65);
+        assert!(config.allow_donuts_in_reverse);
+        data.put(
+            "b",
+            0,
+            "GameModeBlueprint",
+            &[("Objects", Value::Array(vec![local(1)]))],
+        );
+        assert!(donut_configuration(&mut Graph::new(&mut data), &launcher).is_err());
+    }
 
     #[test]
     fn donor_bounds_follow_the_local_axes_at_the_world_position() {

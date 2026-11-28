@@ -1178,16 +1178,22 @@ mod tests {
         let entered = crossing(scene, selector, participant, 2, 0);
         assert!(send(&mut listener, 1, 47, entered.span()));
         assert_eq!(
-            listener.activity_inside.get(&(participant, activity)),
-            Some(&true)
+            listener
+                .activity_inside
+                .get(&(participant, activity))
+                .map(|v| v.inside),
+            Some(true)
         );
         // A repeat changes nothing; the exit is recorded.
         assert!(send(&mut listener, 2, 47, entered.span()));
         let left = crossing(scene, selector, participant, 3, 0);
         assert!(send(&mut listener, 3, 47, left.span()));
         assert_eq!(
-            listener.activity_inside.get(&(participant, activity)),
-            Some(&false)
+            listener
+                .activity_inside
+                .get(&(participant, activity))
+                .map(|v| v.inside),
+            Some(false)
         );
         assert_eq!(listener.unsupported_rpcs, unsupported);
         // A token the host never assigned is malformed.
@@ -1222,7 +1228,8 @@ mod tests {
                 volume,
                 prompt: Some(prompt),
                 accept: Some(site(30)),
-                bounds: Some(test_bounds([0.; 3])),
+                bounds: test_bounds([0.; 3]),
+                donut: None,
                 donor: None,
                 launcher: site(32),
                 collected: site(33),
@@ -1281,7 +1288,8 @@ mod tests {
             collected: site(33),
             donor: None,
             prompt: Some(site(31)),
-            bounds: Some(bounds),
+            bounds,
+            donut: None,
         }
     }
 
@@ -1469,7 +1477,8 @@ mod tests {
             donor: None,
             prompt: None,
             accept: None,
-            bounds: None,
+            bounds: test_bounds([0.; 3]),
+            donut: Some(donut_query()),
         };
         let vista = vista_placement(&view, test_bounds([0.; 3]));
         let donor = |id: &str, index: usize, hash| Placement {
@@ -1479,7 +1488,8 @@ mod tests {
             collected: site(index + 2),
             prompt: Some(site(index + 3)),
             accept: Some(site(index + 4)),
-            bounds: Some(test_bounds([0.; 3])),
+            bounds: test_bounds([0.; 3]),
+            donut: None,
             donor: Some(nfs_content::collectibles::Donor {
                 part: [2; 16],
                 message_hash: hash,
@@ -1531,7 +1541,14 @@ mod tests {
             },
             |v| v.collectibles[0].id = v.collectibles[1].id.clone(),
             |v| v.collectibles[2].donor.as_mut().unwrap().message_hash = 19,
-            |v| v.collectibles[1].bounds.as_mut().unwrap().center[0] += 5.,
+            |v| {
+                v.collectibles[0]
+                    .donut
+                    .as_mut()
+                    .unwrap()
+                    .max_linear_velocity += 1.
+            },
+            |v| v.collectibles[1].bounds.center[0] += 5.,
             |v| v.vista_views.clear(),
             |v| v.vista_views[0].accept = site(77),
             |v| v.vista_views[0].launcher = site(77),
@@ -1691,6 +1708,177 @@ mod tests {
             .unwrap();
     }
 
+    fn donut_query() -> nfs_world::scoring::donut::Configuration {
+        nfs_world::scoring::donut::Configuration {
+            min_linear_velocity: 3.,
+            max_linear_velocity: 40.,
+            donut_scale_threshold: 0.6,
+            time_in_donut_threshold: 0.,
+            allow_donuts_in_reverse: false,
+        }
+    }
+
+    #[test]
+    fn a_new_listener_publishes_the_saved_donut_marker_once() {
+        use crate::persistent::key;
+        let (mut listener, _, _) = at_drive_boundary();
+        super::super::tests::send_all(&mut listener);
+        let volume = site(71);
+        let collected = site(33);
+        let spot = nfs_content::collectibles::Placement {
+            id: "Donut_Test".into(),
+            volume,
+            collected,
+            launcher: site(32),
+            bounds: test_bounds([0.; 3]),
+            donut: Some(donut_query()),
+            prompt: None,
+            accept: None,
+            donor: None,
+        };
+        Arc::make_mut(listener.prologue.as_mut().unwrap())
+            .volumes
+            .collectibles
+            .push(spot);
+        let (_, _, mut snapshot) = crate::progression::tests::local();
+        let catalog = crate::progression::tests::tables();
+        listener.persistent = Some(Arc::new(catalog.view(&snapshot).unwrap()));
+        listener.advance_vistas(1).unwrap();
+        assert!(listener.pending_rpcs.is_empty());
+        snapshot
+            .tables
+            .get_mut(&key("CollectiblesTable"))
+            .unwrap()
+            .rows
+            .entry(key("donut_test").into())
+            .or_default()
+            .insert(key("Collected"), nfs_storage::tables::Value::Int(1));
+        listener.persistent = Some(Arc::new(catalog.view(&snapshot).unwrap()));
+        listener.advance_vistas(2).unwrap();
+        listener.advance_vistas(3).unwrap();
+        let (scene, selector) = listener
+            .players
+            .objects()
+            .scene_endpoint(collected.scene_key, collected.serializer)
+            .unwrap();
+        assert_eq!(listener.pending_rpcs.len(), 1);
+        assert!(
+            matches!(listener.pending_rpcs[0], HostRpc::ModeNotification(n) if n.enabled && (n.endpoint.scene,n.endpoint.selector)==(scene,selector))
+        );
+    }
+
+    #[test]
+    fn donut_requires_a_full_owned_turn_in_one_visit_and_coalesces_repeats() {
+        use super::super::tests::send;
+        use nfs_world::scoring::interpreter::Vehicle;
+        let (mut listener, participant, _) = at_drive_boundary();
+        listener.advance_prologue().unwrap();
+        super::super::tests::send_all(&mut listener);
+        listener.progression = Some(Arc::new(
+            crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap(),
+        ));
+        let (car, bounds) = car_outside_spot(&mut listener, participant);
+        let mut sample = Vehicle::from_motion(
+            car.into(),
+            &listener
+                .players
+                .vehicle_physics(HOST_SELECTOR as u8, listener.persona, car)
+                .unwrap()
+                .decode([0.; 3])
+                .unwrap(),
+        )
+        .unwrap();
+        sample.transform[..3].copy_from_slice(&[[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+        sample.velocity = [5., 0., 1.];
+        sample.angular_velocity = [0., 7., 0.];
+        listener.world_cars.insert(car, (participant, true));
+        let second = test_bounds([bounds.center[0] + 100., bounds.center[1], bounds.center[2]]);
+        let spots = &mut Arc::make_mut(listener.prologue.as_mut().unwrap())
+            .volumes
+            .collectibles;
+        for (id, volume, bounds) in [("first", site(70), bounds), ("second", site(71), second)] {
+            spots.push(nfs_content::collectibles::Placement {
+                id: id.into(),
+                volume,
+                bounds,
+                donut: Some(donut_query()),
+                donor: None,
+                accept: None,
+                prompt: None,
+                collected: site(33),
+                launcher: site(32),
+            });
+        }
+        let mut run = None;
+        let mut step = |listener: &PlayerListener, sample: &Vehicle| {
+            listener
+                .advance_donut(participant, car, sample, 0.25, &mut run)
+                .unwrap()
+        };
+        let cross = |listener: &mut PlayerListener, frame, volume: Site, method| {
+            let (scene, selector) = listener
+                .players
+                .objects()
+                .scene_endpoint(volume.scene_key, volume.serializer)
+                .unwrap();
+            assert!(send(
+                listener,
+                frame,
+                47,
+                crossing(scene, selector, participant, method, 0).span()
+            ));
+        };
+        // A reported entry alone does not make motion outside the box eligible.
+        cross(&mut listener, 1, site(70), 2);
+        for _ in 0..6 {
+            assert!(step(&listener, &sample).is_none());
+        }
+        sample.transform[3] = bounds.center;
+        let straight = Vehicle {
+            velocity: [0., 0., 5.],
+            ..sample
+        };
+        for _ in 0..6 {
+            assert!(step(&listener, &straight).is_none());
+        }
+        for _ in 0..2 {
+            assert!(step(&listener, &sample).is_none());
+        }
+        cross(&mut listener, 2, site(70), 3);
+        cross(&mut listener, 3, site(70), 2);
+        for _ in 0..4 {
+            assert!(step(&listener, &sample).is_none());
+        }
+        let first = step(&listener, &sample).unwrap();
+        assert_eq!(
+            first.collectible_key(),
+            Some(nfs_services::persistent::key("first"))
+        );
+        listener.story_pending.push_back(first);
+        for _ in 0..6 {
+            assert!(step(&listener, &sample).is_none());
+        }
+        let first = listener.take_story().unwrap();
+        for _ in 0..6 {
+            assert!(step(&listener, &sample).is_none());
+        }
+        assert_eq!(listener.collectible_in_flight, first.collectible_key());
+        // A second location has its own rotation and key.
+        listener
+            .world_volumes
+            .published
+            .insert((Some(participant), site(71)));
+        cross(&mut listener, 4, site(71), 2);
+        sample.transform[3] = second.center;
+        for _ in 0..4 {
+            assert!(step(&listener, &sample).is_none());
+        }
+        assert_eq!(
+            step(&listener, &sample).unwrap().collectible_key(),
+            Some(nfs_services::persistent::key("second"))
+        );
+    }
+
     #[test]
     fn donor_accept_requires_crossing_its_own_volume_and_queues_its_installed_part() {
         use super::super::tests::send;
@@ -1718,7 +1906,8 @@ mod tests {
                     part,
                     message_hash: 19,
                 }),
-                bounds: Some(bounds),
+                bounds,
+                donut: None,
                 launcher: site(32),
                 collected: site(33),
             });
