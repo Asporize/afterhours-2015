@@ -82,6 +82,7 @@ pub struct Placement {
 pub struct Donor {
     pub accept: crate::events::discovery::Endpoint,
     pub part: [u8; 16],
+    pub message_hash: u32,
 }
 
 impl AssetIndex {
@@ -95,6 +96,7 @@ impl AssetIndex {
             scenes::{SceneLookup, scene_roots},
         };
         let roster = self.collectible_spots()?;
+        let messages = self.message_catalog()?;
         let rules = self.identity.scenes.clone();
         let startup = self.startup_entries(&rules.level)?;
         let mut graph = Graph::new(&mut self.assets);
@@ -141,6 +143,39 @@ impl AssetIndex {
                 if !seen.insert(id.clone()) {
                     return Err(bad("duplicate placed collectible"));
                 }
+                // The placed key and its sender live in the same world part.
+                // Donor and message asset ordinals do not have the same ordering.
+                let donor_message = if node.site.key.0 == "gameplay/collectibles/donorcarprefab" {
+                    let objects = graph.source.objects(&input.site.key.0)?;
+                    let mut senders = objects
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, o)| o.class == "DynamicMessageSenderEntityData");
+                    let (object, sender) = senders
+                        .next()
+                        .ok_or_else(|| bad("missing donor message sender"))?;
+                    if senders.next().is_some()
+                        || !sender
+                            .fields
+                            .get("AttachmentInputParameters")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| a.is_empty())
+                    {
+                        return Err(bad("unsupported donor message sender"));
+                    }
+                    let mut site = input.site.clone();
+                    site.key.1 = object;
+                    let (partition, index) = graph.target_field(&site, "MessageAsset")?;
+                    Some(
+                        messages
+                            .get(&partition, index)
+                            .filter(|m| m.persisted)
+                            .ok_or_else(|| bad("unregistered donor message"))?
+                            .hash,
+                    )
+                } else {
+                    None
+                };
                 let mut endpoint = |class: &str| {
                     let mut matches = nodes.iter().filter(|n| {
                         n.object.class == class
@@ -160,8 +195,9 @@ impl AssetIndex {
                         serializer,
                     })
                 };
-                let donor = if node.site.key.0 == "gameplay/collectibles/donorcarprefab" {
+                let donor = if let Some(message_hash) = donor_message {
                     Some(Donor {
+                        message_hash,
                         accept: endpoint("LocalParticipantEventEntityData")?,
                         part: roster[&id]
                             .part
@@ -191,150 +227,5 @@ impl AssetIndex {
         }
         placements.sort_by_key(|p| p.volume);
         Ok(placements)
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct DonorMessage {
-    pub event_id: crate::events::discovery::Endpoint,
-    pub layout: crate::participant_logic::Layout,
-}
-
-impl AssetIndex {
-    /// Resolve the message spawner inside each placed donor and the synced
-    /// event ID feeding its client-side screenshot trigger.
-    pub fn donor_messages(
-        &mut self,
-        spots: &[Placement],
-    ) -> Result<BTreeMap<u32, DonorMessage>, Error> {
-        use crate::graph::{
-            Graph, Site, bad,
-            scenes::{SceneLookup, scene_roots},
-        };
-        use crate::participant_logic::{self, Channel, Field, Layout, Owner};
-        use nfs_world::replication::entity::creation::Asset;
-
-        const MESSAGE: &str = "gameplay/collectibles/collectiblesmessagelogic";
-        let rules = self.identity.participant_logic.clone();
-        let scenes = self.identity.scenes.clone();
-        let startup = self.startup_entries(&scenes.level)?;
-        let donors: BTreeMap<_, _> = spots
-            .iter()
-            .filter(|s| s.donor.is_some())
-            .map(|s| (s.volume, &s.id))
-            .collect();
-        let mut out = BTreeMap::new();
-        for (ordinal, scene) in startup.iter().enumerate() {
-            let scene_key = crate::assets::scene_key(&scene.name);
-            if !donors.keys().any(|s| s.scene_key == scene_key) {
-                continue;
-            }
-            let reference = self.reference(&scene.name, MESSAGE)?;
-            let asset = Asset {
-                bundle: u16::try_from(ordinal + 1).map_err(|_| bad("donor bundle"))?,
-                type_id: u16::try_from(reference.class_id)
-                    .map_err(|_| bad("donor message type"))?,
-                local_index: u16::try_from(reference.local_index)
-                    .map_err(|_| bad("donor message ordinal"))?,
-            };
-            let catalog = self.catalog(&scene.name)?;
-            let mut graph = Graph::new(&mut self.assets);
-            let mut lookup = SceneLookup {
-                roots: scene_roots(&mut graph, &scenes.level, &startup)?,
-                rules: &scenes,
-                endpoints: Default::default(),
-                loaded: Default::default(),
-            };
-            let nodes = graph.read(lookup.roots[&scene.name.to_lowercase()].clone())?;
-            let message = graph.read(Site::root(MESSAGE))?;
-            let (bus_count, shape) = participant_logic::shape(&message, &rules)?;
-            let refs = graph.links(&shape[0].0, rules.root_channels)?;
-            for volume in nodes.iter().filter(|n| {
-                n.site.key.0 == "gameplay/collectibles/donorcarprefab"
-                    && n.object.class == "VolumeParticipantSetFilterEntityData"
-            }) {
-                let (scene_key, serializer) = lookup.endpoint(&mut graph, &volume.site)?;
-                let id = donors
-                    .get(&crate::events::discovery::Endpoint {
-                        scene_key,
-                        serializer,
-                    })
-                    .ok_or_else(|| bad("donor volume"))?;
-                let nested = |asset: &str, class: &str| {
-                    let mut found = nodes.iter().filter(|n| {
-                        n.site.key.0 == asset
-                            && n.object.class == class
-                            && n.site.parents.len() == volume.site.parents.len() + 1
-                            && n.site.parents.starts_with(&volume.site.parents)
-                            && n.site
-                                .parents
-                                .last()
-                                .is_some_and(|p| p.bus == volume.site.bus)
-                    });
-                    let site = &found
-                        .next()
-                        .ok_or_else(|| bad("missing placed donor component"))?
-                        .site;
-                    if found.next().is_some() {
-                        return Err(bad("ambiguous placed donor component"));
-                    }
-                    Ok(site)
-                };
-                let spawner = nested(
-                    "gameplay/collectibles/collectiblesmessage",
-                    "ParticipantLogicSpawnerEntityData",
-                )?;
-                if graph.target_field(spawner, "ParticipantLogicBlueprint")?.0 != MESSAGE {
-                    return Err(bad("donor message blueprint"));
-                }
-                let targets = graph.links(spawner, rules.spawner_channels)?;
-                let bindings =
-                    participant_logic::bind(&mut graph, &message, refs.clone(), targets)?;
-                let mut fields = Vec::new();
-                for (site, kind) in &shape {
-                    let channel = if let Some(target) = bindings.get(site) {
-                        let (content_key, serializer) = lookup.endpoint(&mut graph, target)?;
-                        Some(Channel::Scene {
-                            content_key,
-                            serializer,
-                        })
-                    } else {
-                        None
-                    };
-                    fields.push(Field {
-                        kind: *kind,
-                        channel,
-                    });
-                }
-                let hash = nested(
-                    "gameplay/collectibles/collectiblespersistence",
-                    "SyncedIntEntityData",
-                )?;
-                let (scene_key, serializer) = lookup.endpoint(&mut graph, hash)?;
-                let layout = Layout {
-                    asset,
-                    catalog: catalog.clone(),
-                    scene_content_key: scene_key,
-                    owner: Owner::Scene,
-                    bus_count,
-                    fields,
-                };
-                let key = nfs_services::persistent::key(&id.to_ascii_lowercase());
-                out.insert(
-                    key,
-                    DonorMessage {
-                        event_id: crate::events::discovery::Endpoint {
-                            scene_key,
-                            serializer,
-                        },
-                        layout,
-                    },
-                );
-            }
-        }
-        if donors.len() != out.len() {
-            return Err(bad("incomplete donor message bindings"));
-        }
-        Ok(out)
     }
 }

@@ -644,10 +644,9 @@ Accepting it queues the installed reward and the collection mark in one account
 transaction. To check this in game, collect a donor part, inspect the parts
 inbox in the garage, then revisit the donor after restarting the same profile.
 
-The first committed donor pickup publishes its event ID and creates the placed
-CollectiblesMessageLogic for the collector. The client selects its donor
-snapshot notification from the bound channel. Verify its on-screen appearance
-at an uncollected donor and check that revisiting it gives no second notification.
+Each placed donor names its own phone message. The server stores it with the
+reward and announces it once on the Underground message manager. Check the
+orange New Part Collected! notification and the part description on first pickup.
 
 For a separate menu or inbox check on a stopped test profile, run
 `nfs-server collectibles <game-dir> <data-dir> <local-account-hex> <installed-spot-id>`.

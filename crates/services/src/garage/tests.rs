@@ -462,7 +462,19 @@ fn completed_donor_rewards_can_be_claimed_or_sold_once_after_restart() {
         Timestamp(3),
     )
     .unwrap();
-    assert!(complete(&repo, account, &c, donor, Timestamp(4)).unwrap());
+    let pickup = || {
+        crate::collectibles::complete_with_message(
+            &repo,
+            account,
+            &c,
+            donor,
+            Some(42),
+            Timestamp(4),
+        )
+        .unwrap()
+    };
+    assert!(pickup());
+    assert!(!pickup());
     assert!(complete(&repo, account, &c, second, Timestamp(4)).unwrap());
     assert!(
         complete(
@@ -480,6 +492,10 @@ fn completed_donor_rewards_can_be_claimed_or_sold_once_after_restart() {
     drop(repo);
     let repo = SqliteRepository::open_owned_directory(&directory).unwrap();
     let saved = repo.snapshot(account).unwrap();
+    let messages = crate::messages::rows(&saved.tables, crate::messages::UNDERGROUND).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].hash, 42);
+    assert!(!messages[0].read);
     let rewards: Vec<_> = saved
         .items
         .values()

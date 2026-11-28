@@ -73,7 +73,6 @@ pub struct WorldVolumes {
     pub event_order: Vec<EventVolume>,
     /// Driving subscriptions in activation-family and scene declaration order.
     pub driving_order: Vec<Endpoint>,
-    pub donor_messages: BTreeMap<u32, nfs_content::collectibles::DonorMessage>,
     pub vista_views: Vec<nfs_content::events::vista::View>,
     /// Collectible placements in volume endpoint order.
     #[serde(default)]
@@ -111,7 +110,6 @@ impl WorldVolumes {
         let mut volumes = Self::classify(&roster, &bindings)?;
         if !collectible_scenes.is_empty() {
             volumes.collectibles = index.collectible_placements(&collectible_scenes)?;
-            volumes.donor_messages = index.donor_messages(&volumes.collectibles)?;
         }
         for spot in volumes
             .collectibles

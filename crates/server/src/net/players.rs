@@ -200,7 +200,6 @@ pub(super) struct PlayerListener {
     tutorial_samples: BTreeMap<u16, ([f64; 3], f64)>,
     /// Last reported inside value per participant and assigned volume.
     vista: Option<vista::Playing>,
-    donor_message_expiry: BTreeMap<u16, u64>,
     collected_markers: BTreeSet<(u16, u16)>,
     activity_inside: activities::Inside,
     /// Participants whose client reported a licence this session.
@@ -1050,7 +1049,6 @@ impl PlayerListener {
             tutorials: BTreeMap::new(),
             tutorial_samples: BTreeMap::new(),
             vista: None,
-            donor_message_expiry: Default::default(),
             collected_markers: Default::default(),
             activity_inside: BTreeMap::new(),
             licence_reported: BTreeSet::new(),
@@ -2045,6 +2043,7 @@ impl Listener for PlayerListener {
                     progression,
                     action: super::items::story::Action::Collectible {
                         spot: nfs_services::collectibles::Spot { key, part: None },
+                        message: None,
                     },
                 });
                 let mut section = returning::empty_section();
@@ -2757,7 +2756,10 @@ impl Listener for PlayerListener {
                                 participant: *participant,
                                 player_index: player_index.into(),
                                 progression,
-                                action: super::items::story::Action::Collectible { spot },
+                                action: super::items::story::Action::Collectible {
+                                    spot,
+                                    message: Some(donor.message_hash),
+                                },
                             });
                             tracing::info!(spot=%placement.id, participant, "donor collection requested");
                         }

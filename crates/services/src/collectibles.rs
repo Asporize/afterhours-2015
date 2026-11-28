@@ -25,6 +25,19 @@ pub fn complete(
     spot: Spot,
     now: Timestamp,
 ) -> Result<bool, inventory::Error> {
+    complete_with_message(repository, account, catalog, spot, None, now)
+}
+
+/// Save the installed donor message alongside the reward so a failed or
+/// repeated pickup cannot publish a second toast or leave a partial award.
+pub fn complete_with_message(
+    repository: &dyn InventoryRepository,
+    account: AccountId,
+    catalog: &InventoryCatalog,
+    spot: Spot,
+    message: Option<u32>,
+    now: Timestamp,
+) -> Result<bool, inventory::Error> {
     const NAMESPACE: u64 = 1 << 51;
     let table_key = key("CollectiblesTable");
     for _ in 0..8 {
@@ -43,6 +56,12 @@ pub fn complete(
         row.insert(key("Collected"), Value::Int(1));
         let mut ops = vec![Op::SetTable(table_key, table)];
         if let Some(guid) = spot.part {
+            if let Some(hash) = message
+                && let Some(append) =
+                    crate::messages::append(&snapshot, crate::messages::UNDERGROUND, hash)?
+            {
+                ops.extend(append.ops);
+            }
             let definition = catalog.definition(&guid)?;
             if !purchase::part_class(definition.class)
                 || !definition.sub_items.is_empty()

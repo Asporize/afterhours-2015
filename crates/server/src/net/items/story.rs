@@ -7,6 +7,7 @@ use super::*;
 pub(in crate::net) enum Action {
     Collectible {
         spot: nfs_services::collectibles::Spot,
+        message: Option<u32>,
     },
     Complete {
         objective: u64,
@@ -82,12 +83,13 @@ impl Profile {
                     .story_policy(request.progression.settings);
                 let mut reward = None;
                 let snapshot = match request.action {
-                    Action::Collectible { spot } => {
-                        nfs_services::collectibles::complete(
+                    Action::Collectible { spot, message } => {
+                        nfs_services::collectibles::complete_with_message(
                             service.repository.as_ref(),
                             account,
                             &service.catalog,
                             spot,
+                            message,
                             now,
                         )
                         .map_err(Error::Inventory)?;

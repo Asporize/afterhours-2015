@@ -143,7 +143,16 @@ impl PlayerListener {
             request.participant,
         )?;
         // A message is announced once, by the commit that stored it.
-        if let crate::net::items::story::Action::Message { hash, manager } = request.action
+        use crate::net::items::story::Action;
+        let announcement = match request.action {
+            Action::Message { hash, manager } => Some((hash, manager)),
+            Action::Collectible {
+                message: Some(hash),
+                ..
+            } => Some((hash, crate::messages::Manager::Underground)),
+            _ => None,
+        };
+        if let Some((hash, manager)) = announcement
             && let Some(messages) = &request.progression.messages
         {
             let held = |loaded: &crate::persistent::Loaded| {
@@ -153,18 +162,9 @@ impl PlayerListener {
             };
             if !held(before)? && held(&committed.loaded)? {
                 calls.push(messages.added(self.players.objects(), manager, hash)?);
+                tracing::info!(?manager, hash, "committed phone message announced");
             }
         }
-        let donor_key = match request.action {
-            crate::net::items::story::Action::Collectible { spot }
-                if spot.part.is_some()
-                    && !Self::has_collectible(before, spot.key)
-                    && Self::has_collectible(&committed.loaded, spot.key) =>
-            {
-                Some(spot.key)
-            }
-            _ => None,
-        };
         // A tutorial accept is durable: its logic goes at the next advance.
         if let crate::net::items::story::Action::Tutorial { key } = request.action {
             self.tutorial_committed(request.participant, key, &committed.loaded)?;
@@ -213,32 +213,6 @@ impl PlayerListener {
         let mut states = self.selection_execution.clone();
         let mut logic_ghosts = self.logic_ghosts.clone();
         let mut output = crate::vehicle_content::population::Output::default();
-        let mut donor_message = None;
-        if let Some(key) = donor_key
-            && let Some(message) = self
-                .prologue
-                .as_ref()
-                .and_then(|p| p.volumes.donor_messages.get(&key))
-            && players
-                .objects()
-                .scene(message.event_id.scene_key)
-                .is_some()
-        {
-            let (records, ghost) = super::super::vista::donor_message(
-                &mut players,
-                request.participant,
-                key,
-                message,
-            )?;
-            output.records.extend(records);
-            tracing::info!(
-                spot_key = key,
-                participant = request.participant,
-                ghost,
-                "donor collection message staged"
-            );
-            donor_message = Some(ghost);
-        }
         if let crate::net::items::story::Action::Complete { objective } = request.action
             && let Some(content) = self.prologue.as_deref()
             && content
@@ -431,10 +405,6 @@ impl PlayerListener {
                 > nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
         {
             return Err(replication::Error::Bound);
-        }
-        if let Some(ghost) = donor_message {
-            self.donor_message_expiry
-                .insert(ghost, self.world_ms.saturating_add(500));
         }
         self.players = players;
         self.logic_ghosts = logic_ghosts;
