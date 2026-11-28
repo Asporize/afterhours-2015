@@ -26,11 +26,23 @@ pub(super) type Inside = BTreeMap<(u16, Site), bool>;
 
 impl PlayerListener {
     pub(super) fn spot_collected(&self, id: &str) -> bool {
+        self.persistent.as_ref().is_some_and(|state| {
+            Self::has_collectible(
+                state,
+                nfs_services::persistent::key(&id.to_ascii_lowercase()),
+            )
+        })
+    }
+
+    pub(in crate::net::players) fn has_collectible(
+        state: &crate::persistent::Loaded,
+        spot: u32,
+    ) -> bool {
         let key = nfs_services::persistent::key;
-        self.persistent
-            .as_ref()
-            .and_then(|state| state.tables().get(&key("CollectiblesTable")))
-            .and_then(|table| table.rows.get(&u64::from(key(&id.to_ascii_lowercase()))))
+        state
+            .tables()
+            .get(&key("CollectiblesTable"))
+            .and_then(|table| table.rows.get(&u64::from(spot)))
             .and_then(|row| row.get(&key("Collected")))
             == Some(&nfs_storage::tables::Value::Int(1))
     }

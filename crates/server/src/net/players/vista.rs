@@ -164,11 +164,60 @@ impl Playing {
     }
 }
 
+/// Publish the placed collectible key before the new participant logic reads
+/// it through its scene channels on initialization.
+pub(in crate::net::players) fn donor_message(
+    players: &mut Players,
+    participant: u16,
+    key: u32,
+    message: &nfs_content::collectibles::DonorMessage,
+) -> Result<(Vec<Record>, u16), Error> {
+    use replication::{Update, sublevel};
+    let scene = players
+        .objects()
+        .scene(message.event_id.scene_key)
+        .ok_or(Error::UnknownObject)?;
+    let Some(Update::SubLevel { profile, .. }) = players.objects().get(scene).map(|o| &o.current)
+    else {
+        return Err(Error::TypeMismatch);
+    };
+    let profile = profile.clone();
+    let mut fields = vec![None; profile.kinds().len()];
+    *fields
+        .get_mut(message.event_id.serializer)
+        .ok_or(Error::Bound)? = Some(sublevel::Update::I32Property(Some(key as i32)));
+    let mut records: Vec<_> = players
+        .change(scene, Update::SubLevel { profile, fields })?
+        .into_iter()
+        .collect();
+    let logic = crate::prologue::membership::presentation::Definition::new(message.layout.clone())?
+        .spawn(players, participant)?;
+    let id = logic.id;
+    records.push(logic);
+    Ok((records, id))
+}
+
 impl PlayerListener {
     /// Restore scene markers from the current committed profile, including on reconnect.
     pub(super) fn advance_vistas(&mut self, now_ms: u64) -> Result<(), Error> {
         if !self.pending_entries.is_empty() {
             return Ok(());
+        }
+        if self.pending.is_empty() {
+            let deleted: Vec<_> = self
+                .donor_message_expiry
+                .iter()
+                .filter_map(|(&id, &due)| (now_ms >= due).then_some(id))
+                .collect();
+            if !deleted.is_empty() {
+                self.players.remove_entities(&deleted)?;
+                for id in &deleted {
+                    self.donor_message_expiry.remove(id);
+                }
+                let mut section = returning::empty_section();
+                section.deleted = deleted;
+                self.pending.push_back(section);
+            }
         }
         let Some(content) = self.prologue.as_ref() else {
             return Ok(());

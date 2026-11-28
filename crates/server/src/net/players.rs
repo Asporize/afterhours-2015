@@ -200,6 +200,7 @@ pub(super) struct PlayerListener {
     tutorial_samples: BTreeMap<u16, ([f64; 3], f64)>,
     /// Last reported inside value per participant and assigned volume.
     vista: Option<vista::Playing>,
+    donor_message_expiry: BTreeMap<u16, u64>,
     collected_markers: BTreeSet<(u16, u16)>,
     activity_inside: activities::Inside,
     /// Participants whose client reported a licence this session.
@@ -1049,6 +1050,7 @@ impl PlayerListener {
             tutorials: BTreeMap::new(),
             tutorial_samples: BTreeMap::new(),
             vista: None,
+            donor_message_expiry: Default::default(),
             collected_markers: Default::default(),
             activity_inside: BTreeMap::new(),
             licence_reported: BTreeSet::new(),

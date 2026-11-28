@@ -559,6 +559,7 @@ mod tests {
             driving_order: vec![site(71), site(70), site(72)],
             collectibles: Vec::new(),
             vista_views: Vec::new(),
+            donor_messages: Default::default(),
             cop_patrols: BTreeSet::new(),
         }
     }
@@ -1351,6 +1352,91 @@ mod tests {
             .put(payload.bytes().len() as u64, 9)
             .put_span(payload.span());
         body
+    }
+
+    #[test]
+    fn donor_presentation_sends_event_identity_before_spawning_and_retires_once() {
+        use nfs_content::participant_logic::{Channel, Field, Layout, Owner};
+        use nfs_protocol::world::rpc::Serial;
+        use nfs_world::replication::{entity, sublevel};
+        let (mut listener, participant, _) = at_drive_boundary();
+        let scene_key = 1998;
+        let profile = sublevel::Profile::new(
+            false,
+            &[
+                sublevel::Kind::Noop,
+                sublevel::Kind::I32Property,
+                sublevel::Kind::RpcReferences,
+            ],
+        )
+        .unwrap();
+        let scenes = sublevel::Content::new(vec![(scene_key, profile.clone())]).unwrap();
+        let creation = sublevel::ordinary::creation(
+            79,
+            scene_key,
+            None,
+            Serial::new(0).unwrap(),
+            &sublevel::ordinary::unpopulated(&profile).unwrap(),
+            &scenes,
+        )
+        .unwrap();
+        listener
+            .players
+            .create_scenes(&[79], vec![creation], &scenes)
+            .unwrap();
+        let message = nfs_content::collectibles::DonorMessage {
+            event_id: Site {
+                scene_key,
+                serializer: 1,
+            },
+            layout: Layout {
+                asset: entity::creation::Asset {
+                    bundle: 79,
+                    type_id: 1,
+                    local_index: 0,
+                },
+                catalog: vec![(1, 1)],
+                scene_content_key: scene_key,
+                owner: Owner::Scene,
+                bus_count: 1,
+                fields: vec![
+                    Field {
+                        kind: entity::Kind::Root,
+                        channel: None,
+                    },
+                    Field {
+                        kind: entity::Kind::RpcReference,
+                        channel: Some(Channel::Scene {
+                            content_key: scene_key,
+                            serializer: 2,
+                        }),
+                    },
+                ],
+            },
+        };
+        let (records, ghost) = super::super::super::vista::donor_message(
+            &mut listener.players,
+            participant,
+            0xfedcba98,
+            &message,
+        )
+        .unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(
+            records[0].id,
+            listener.players.objects().scene(scene_key).unwrap()
+        );
+        assert_eq!(records[1].id, ghost);
+        listener.donor_message_expiry.insert(ghost, 500);
+        listener.pending_entries.clear();
+        listener.pending.clear();
+        listener.advance_vistas(499).unwrap();
+        assert!(listener.players.objects().get(ghost).is_some());
+        listener.advance_vistas(500).unwrap();
+        assert!(listener.players.objects().get(ghost).is_none());
+        assert_eq!(listener.pending.pop_front().unwrap().deleted, [ghost]);
+        listener.advance_vistas(501).unwrap();
+        assert!(listener.pending.is_empty());
     }
 
     #[test]
