@@ -2653,6 +2653,7 @@ impl Listener for PlayerListener {
                 &players,
                 &mut tutorial_sessions,
                 &mut activity_inside,
+                &mut responses,
                 body,
             ) {
                 Ok(true) => continue,

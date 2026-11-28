@@ -424,3 +424,115 @@ fn superseded_or_evicted_commands_cannot_charge_again() {
     assert_eq!(repo.snapshot(who(1)).unwrap(), before);
     assert_eq!(Balance::from_snapshot(&before), Ok(Balance(800)));
 }
+
+#[test]
+fn completed_donor_rewards_can_be_claimed_or_sold_once_after_restart() {
+    use crate::{
+        collectibles::{Spot, complete},
+        persistent::key,
+    };
+    use nfs_world_core::items::{CLAIMABLE, ClaimRequest, OWNED};
+    let directory = std::env::temp_dir().join(format!(
+        "afterhours-inbox-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let account = who(1);
+    let c = catalog();
+    let donor = Spot {
+        key: 35,
+        part: Some([4; 16]),
+    };
+    let second = Spot { key: 36, ..donor };
+    let repo = SqliteRepository::open_owned_directory(&directory).unwrap();
+    let session = init(&repo, account);
+    init(&repo, who(2));
+    let other = repo.snapshot(who(2)).unwrap();
+    let before = repo.snapshot(account).unwrap();
+    repo.apply(
+        account,
+        &Batch {
+            id: 77,
+            expected_generation: before.generation,
+            ops: vec![Op::SetTable(key("CollectiblesTable"), Default::default())],
+        },
+        Timestamp(3),
+    )
+    .unwrap();
+    assert!(complete(&repo, account, &c, donor, Timestamp(4)).unwrap());
+    assert!(complete(&repo, account, &c, second, Timestamp(4)).unwrap());
+    assert!(
+        complete(
+            &repo,
+            account,
+            &c,
+            Spot {
+                key: 37,
+                part: None
+            },
+            Timestamp(4)
+        )
+        .unwrap()
+    );
+    drop(repo);
+    let repo = SqliteRepository::open_owned_directory(&directory).unwrap();
+    let saved = repo.snapshot(account).unwrap();
+    let rewards: Vec<_> = saved
+        .items
+        .values()
+        .filter(|r| r.state == CLAIMABLE)
+        .map(|r| r.id.get())
+        .collect();
+    assert_eq!(rewards.len(), 2);
+    let command = CommandId {
+        session,
+        sequence: 2,
+    };
+    let claim_reward = |items, vehicle| {
+        claim(
+            &repo,
+            account,
+            &c,
+            command,
+            &ClaimRequest {
+                sequence: 2,
+                items,
+                vehicle,
+            },
+            Timestamp(5),
+        )
+    };
+    for (ids, car) in [
+        (vec![rewards[0], 0], 10),
+        (vec![rewards[0], rewards[0]], 10),
+        (vec![rewards[0]], rewards[1]),
+    ] {
+        assert!(matches!(claim_reward(ids, car), Err(Error::Rejected(_))));
+        assert_eq!(repo.snapshot(account).unwrap(), saved);
+    }
+    let claimed = claim_reward(vec![rewards[0]], 10).unwrap();
+    let record = &claimed.snapshot.items[&id(rewards[0])];
+    assert_eq!((record.state, record.owner), (OWNED, Some(id(10))));
+    assert!(claim_reward(vec![rewards[0]], 10).unwrap().replayed);
+    assert!(sale(&repo, account, session, 3, rewards[0]).is_err());
+    let sold = sale(&repo, account, session, 3, rewards[1]).unwrap();
+    assert_eq!(Balance::from_snapshot(&sold.snapshot), Ok(Balance(1010)));
+    assert!(!sold.snapshot.items.contains_key(&id(rewards[1])));
+    drop(repo);
+    let repo = SqliteRepository::open_owned_directory(&directory).unwrap();
+    assert!(
+        sale(&repo, account, session, 3, rewards[1])
+            .unwrap()
+            .replayed
+    );
+    for spot in [donor, second] {
+        assert!(!complete(&repo, account, &c, spot, Timestamp(7)).unwrap());
+    }
+    assert_eq!(repo.snapshot(account).unwrap(), sold.snapshot);
+    assert_eq!(repo.snapshot(who(2)).unwrap(), other);
+    drop(repo);
+    std::fs::remove_dir_all(directory).unwrap();
+}

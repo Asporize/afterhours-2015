@@ -12,6 +12,7 @@ pub mod bootstrap;
 pub mod category_unlocks;
 pub mod challenges;
 pub mod client_state;
+pub mod collectibles;
 pub mod control_catalogs;
 pub mod departure;
 pub mod equipment;

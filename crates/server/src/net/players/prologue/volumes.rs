@@ -557,6 +557,7 @@ mod tests {
                 })
                 .collect(),
             driving_order: vec![site(71), site(70), site(72)],
+            collectibles: Vec::new(),
             cop_patrols: BTreeSet::new(),
         }
     }
@@ -1192,6 +1193,60 @@ mod tests {
         assert!(send(&mut listener, 4, 47, entered.span()));
         assert_eq!(listener.activity_inside, before);
         assert_eq!(listener.unsupported_rpcs, unsupported);
+    }
+
+    #[test]
+    fn vista_prompt_switches_once_per_crossing_and_rearms_on_return() {
+        use super::super::tests::send;
+        let (mut listener, participant, _) = at_drive_boundary();
+        listener.advance_prologue().unwrap();
+        while !listener.pending_entries.is_empty() {
+            listener.entry_sent();
+        }
+        let volume = site(70);
+        let prompt = site(31);
+        Arc::make_mut(listener.prologue.as_mut().unwrap())
+            .volumes
+            .collectibles
+            .push(nfs_content::collectibles::Placement {
+                id: "Vista_Test".into(),
+                volume,
+                vista_prompt: Some(prompt),
+                launcher: site(32),
+                collected: site(33),
+            });
+        let (scene, selector) = listener
+            .players
+            .objects()
+            .scene_endpoint(volume.scene_key, volume.serializer)
+            .unwrap();
+        let (target, index) = listener
+            .players
+            .objects()
+            .scene_endpoint(prompt.scene_key, prompt.serializer)
+            .unwrap();
+        for (frame, method, expected) in [
+            (1, 2, Some(0)),
+            (2, 2, None),
+            (3, 3, Some(1)),
+            (4, 2, Some(0)),
+        ] {
+            let before = listener.pending_rpcs.len();
+            assert!(send(
+                &mut listener,
+                frame,
+                47,
+                crossing(scene, selector, participant, method, 0).span()
+            ));
+            assert_eq!(
+                listener.pending_rpcs.len(),
+                before + usize::from(expected.is_some())
+            );
+            if let Some(method) = expected {
+                let (refs, selector, actual) = decoded(*listener.pending_rpcs.back().unwrap());
+                assert_eq!((refs, selector, actual), (vec![target], index, method));
+            }
+        }
     }
 
     #[test]

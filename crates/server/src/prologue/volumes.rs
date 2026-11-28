@@ -73,6 +73,9 @@ pub struct WorldVolumes {
     pub event_order: Vec<EventVolume>,
     /// Driving subscriptions in activation-family and scene declaration order.
     pub driving_order: Vec<Endpoint>,
+    /// Collectible placements in volume endpoint order.
+    #[serde(default)]
+    pub collectibles: Vec<nfs_content::collectibles::Placement>,
     /// `CopSpawnPatrolEntityData` serializers: the client's patrol requests
     /// (m0 `[scene, player]`, no arguments) get no host answer (official
     /// E1026, E912: no reply and no cop goal in the following 3 s).
@@ -85,10 +88,14 @@ impl WorldVolumes {
         let level = nfs_content::Options::default().identity.scenes.level;
         let roster = index.event_roster()?;
         let mut bindings = Vec::new();
+        let mut collectible_scenes = BTreeSet::new();
         let startup = index.startup_entries(&level)?;
         for entry in startup.iter().filter(|e| e.kind == StartupKind::SubLevel) {
             let key = scene_key(&entry.name);
             for binding in index.scene_bindings(&entry.name)? {
+                if binding.class == VOLUME_FILTER && SPOTS[1..4].contains(&binding.asset.as_str()) {
+                    collectible_scenes.insert(entry.name.clone());
+                }
                 bindings.push(Binding {
                     endpoint: Endpoint {
                         scene_key: key,
@@ -99,7 +106,11 @@ impl WorldVolumes {
                 });
             }
         }
-        Self::classify(&roster, &bindings)
+        let mut volumes = Self::classify(&roster, &bindings)?;
+        if !collectible_scenes.is_empty() {
+            volumes.collectibles = index.collectible_placements(&collectible_scenes)?;
+        }
+        Ok(volumes)
     }
 
     pub fn classify(roster: &[Entry], bindings: &[Binding]) -> Result<Self, nfs_content::Error> {

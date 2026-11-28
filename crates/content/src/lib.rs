@@ -20,6 +20,7 @@ pub mod assets;
 pub mod builds;
 mod cache;
 pub mod chapter_notifications;
+pub mod collectibles;
 mod control;
 pub mod events;
 mod executable;

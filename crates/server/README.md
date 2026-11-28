@@ -621,3 +621,25 @@ runs the native wandering goal and driving personality. Shared AI limits,
 transactional publication and session cleanup cover both populations. The
 `rival_population` example preflights every installed lifetime with synthetic
 focus points; it does not establish live driving acceptance.
+
+### Collectible spot and parts inbox checks
+
+The server resolves donut spots, vistas and donor cars from the installation.
+On a Vista volume crossing it logs the roster ID and stages the placed
+prefab's prompt notification on entry and exit. To check this in the game,
+approach an uncollected vista in free roam, stop, use the displayed action,
+and inspect My NFS > Collectibles. Check again after restarting the game and
+server. Persisting a completion from this interaction still requires the
+game-mode result.
+
+The Windows game check at Ventura Downtown (`Vista_006`) showed the prompt
+on arrival and again after leaving and returning. Using it dismissed the
+prompt. The local participant event reached the server, the view did not
+start, and the account still had zero collectible rows.
+
+For a separate menu or inbox check on a stopped test profile, run
+`nfs-server collectibles <game-dir> <data-dir> <local-account-hex> <installed-spot-id>`.
+This operator action persists the completion and the installed donor reward
+in a single account transaction. The result reports whether this invocation
+newly collected the spot. In the garage, Claim transfers the reward to the
+selected vehicle, and Sell uses the unclaimed item's stored sale price.

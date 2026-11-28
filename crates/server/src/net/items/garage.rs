@@ -97,6 +97,24 @@ impl Profile {
                         ),
                         true,
                     )
+                } else if bytes[4] == nfs_world::items::CLAIM_ITEMS {
+                    let request = nfs_world::items::ClaimRequest::decode(&bytes)
+                        .map_err(|e| Error::Inventory(e.into()))?;
+                    (
+                        request.sequence,
+                        garage::claim(
+                            service.repository.as_ref(),
+                            account,
+                            &service.catalog,
+                            CommandId {
+                                session: epoch,
+                                sequence: request.sequence,
+                            },
+                            &request,
+                            now,
+                        ),
+                        false,
+                    )
                 } else {
                     let request =
                         PurchaseRequest::decode(&bytes).map_err(|e| Error::Inventory(e.into()))?;

@@ -5,6 +5,8 @@
 use nfs_server::{Failure, content, deployment::Deployment, net, record};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
+mod collectibles;
+
 struct Args {
     root: PathBuf,
     world_mac_template: Option<PathBuf>,
@@ -561,6 +563,10 @@ pub fn main_from(args: impl Iterator<Item = std::ffi::OsString>) -> std::process
         Some("story") => {
             args.next();
             return nfs_server::story_account::main(args);
+        }
+        Some("collectibles") => {
+            args.next();
+            return collectibles::main(args);
         }
         Some("bank") => {
             args.next();

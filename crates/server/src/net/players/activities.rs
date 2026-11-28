@@ -118,6 +118,7 @@ impl PlayerListener {
         players: &Players,
         tutorials: &mut BTreeMap<u16, crate::tutorials::Session>,
         inside: &mut Inside,
+        responses: &mut Vec<nfs_world::participants::HostRpc>,
         body: BitSpan<'_>,
     ) -> Result<bool, replication::Error> {
         let Some(site) = self.activity_site(players, body) else {
@@ -149,6 +150,46 @@ impl PlayerListener {
         }
         if previous == Some(crossing.inside) {
             return Ok(true);
+        }
+        if let Some(spots) = self
+            .prologue
+            .as_ref()
+            .map(|content| &content.volumes.collectibles)
+            && let Ok(i) = spots.binary_search_by_key(&site, |spot| spot.volume)
+        {
+            let spot = &spots[i];
+            tracing::info!(participant, spot=%spot.id, inside=crossing.inside, "collectible volume crossing");
+            if let Some(prompt) = spot.vista_prompt {
+                let key = nfs_services::persistent::key;
+                let collected = self
+                    .persistent
+                    .as_ref()
+                    .and_then(|state| state.tables().get(&key("CollectiblesTable")))
+                    .and_then(|table| {
+                        table
+                            .rows
+                            .get(&u64::from(key(&spot.id.to_ascii_lowercase())))
+                    })
+                    .and_then(|row| row.get(&key("Collected")))
+                    == Some(&nfs_storage::tables::Value::Int(1));
+                if !collected && (crossing.inside || previous == Some(true)) {
+                    let world = players.objects();
+                    let (scene, selector) = world
+                        .scene_endpoint(prompt.scene_key, prompt.serializer)
+                        .ok_or(replication::Error::UnknownObject)?;
+                    responses.push(nfs_world::participants::HostRpc::GameMode(
+                        crate::event_logic::call(
+                            world,
+                            scene,
+                            selector,
+                            u32::from(!crossing.inside),
+                            None,
+                            nfs_world::game_mode::Arguments::None,
+                        )?,
+                    ));
+                    tracing::info!(participant, spot=%spot.id, enabled=crossing.inside, "vista prompt notification staged");
+                }
+            }
         }
         tracing::debug!(
             participant,

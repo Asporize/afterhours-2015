@@ -257,6 +257,38 @@ pub fn sell(
                 replayed: true,
             });
         }
+        if snapshot
+            .items
+            .get(&car)
+            .is_some_and(|r| r.state == items::CLAIMABLE)
+        {
+            let part = super::inbox::part(&snapshot, catalog, car)?;
+            let sold = inventory::collection(&snapshot, catalog.bindings())?
+                .for_roots(vec![car.get()])
+                .map_err(inventory::Error::from)?;
+            let balance = Balance(
+                Balance::from_snapshot(&snapshot)?
+                    .0
+                    .checked_add(part.sell_price)
+                    .ok_or(nfs_storage::Error::Bounds)?,
+            );
+            let mut ops = vec![Op::Remove(car), balance.store()];
+            ops.extend(ledger::record(
+                &snapshot,
+                command,
+                &request_bytes,
+                &sold,
+                catalog.bindings(),
+            )?);
+            if apply(repository, account, &snapshot, ops, now)? {
+                return Ok(Changed {
+                    snapshot: repository.snapshot(account)?,
+                    items: sold,
+                    replayed: false,
+                });
+            }
+            continue;
+        }
         let mut garage = slots(&snapshot, catalog)?;
         let slot = garage
             .0

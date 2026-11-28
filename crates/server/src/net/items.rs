@@ -192,6 +192,7 @@ fn supported_request(bytes: &[u8]) -> Result<bool, nfs_world::items::Error> {
     use nfs_world::items;
     match bytes.get(4) {
         Some(&items::PURCHASE_ITEMS) => items::PurchaseRequest::decode(bytes).map(|_| true),
+        Some(&items::CLAIM_ITEMS) => items::ClaimRequest::decode(bytes).map(|_| true),
         Some(&items::SELL_ITEMS) => items::SellRequest::decode(bytes).map(|_| true),
         _ => items::Request::decode(bytes).map(|r| r.operation == items::LOAD_INVENTORY),
     }
@@ -584,8 +585,10 @@ impl Profile {
             .then(|| nfs_world::items::PurchaseRequest::decode(&request))
             .transpose()
             .map_err(|e| Error::Inventory(e.into()))?;
-        if request[4] == nfs_world::items::SELL_ITEMS
-            || purchase.as_ref().is_some_and(|p| p.owner == 0)
+        if matches!(
+            request[4],
+            nfs_world::items::SELL_ITEMS | nfs_world::items::CLAIM_ITEMS
+        ) || purchase.as_ref().is_some_and(|p| p.owner == 0)
         {
             return self.answer_garage(request, now).await;
         }
@@ -890,50 +893,43 @@ impl Exchanges {
                 );
                 continue;
             };
-            match supported_request(&request.bytes) {
+            let supported = match supported_request(&request.bytes) {
                 Ok(false) => {
                     self.unsupported.record(UnsupportedRoute::Items {
                         handler,
                         operation: request.bytes[4],
                     });
-                    continue;
+                    false
                 }
                 Err(error) => {
-                    warn!(
-                        connection = self.connection,
-                        handler,
-                        ?error,
-                        "invalid Items request"
-                    );
-                    continue;
+                    warn!(connection=self.connection, handler, operation=?request.bytes.get(4), length=request.bytes.len(), ?error, "invalid Items request");
+                    false
                 }
-                _ => {}
-            }
-            let car_request = request.bytes[4] == nfs_world::items::SELL_ITEMS
-                || (request.bytes[4] == nfs_world::items::PURCHASE_ITEMS
-                    && nfs_world::items::PurchaseRequest::decode(&request.bytes)
-                        .is_ok_and(|p| p.owner == 0));
-            if car_request && !listener.garage_ready() {
-                // A loading garage is a normal rejected transaction, not an
-                // unsupported request that leaves the client's File waiting.
+                Ok(true) => true,
+            };
+            let Some(&operation) = request.bytes.get(4) else {
+                continue;
+            };
+            let garage_transaction = matches!(
+                operation,
+                nfs_world::items::SELL_ITEMS | nfs_world::items::CLAIM_ITEMS
+            ) || (operation == nfs_world::items::PURCHASE_ITEMS
+                && nfs_world::items::PurchaseRequest::decode(&request.bytes)
+                    .is_ok_and(|p| p.owner == 0));
+            if !supported
+                || (garage_transaction && !listener.garage_ready())
+                || (operation == nfs_world::items::PURCHASE_ITEMS && !listener.purchase_ready())
+            {
                 let mut bytes = request.bytes[..4].to_vec();
                 bytes.push(3);
                 self.started[index] = Some(now);
                 self.pending[index] = Some(Completed {
-                    name: b"Items".to_vec(),
+                    name: request.name,
                     bytes,
                 });
                 return;
             }
-            if request.bytes[4] == nfs_world::items::PURCHASE_ITEMS && !listener.purchase_ready() {
-                warn!(
-                    connection = self.connection,
-                    handler, "purchase before owned inventory is ready"
-                );
-                continue;
-            }
             self.started[index] = Some(now);
-            let operation = request.bytes[4];
             self.jobs
                 .spawn(async move { (index, operation, profile.answer(request.bytes, utc).await) });
             break;

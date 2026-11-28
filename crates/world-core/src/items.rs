@@ -9,6 +9,8 @@
 //! be skipped because individual records have no length prefix.
 use std::collections::{BTreeMap, BTreeSet};
 
+mod claim;
+pub use claim::ClaimRequest;
 mod derived;
 mod dyno;
 mod inventory;
@@ -29,6 +31,8 @@ pub const OWNED: u8 = 2;
 pub const PURCHASABLE: u8 = 4;
 pub const LOAD_INVENTORY: u8 = 0x10;
 pub const PURCHASE_ITEMS: u8 = 0x02;
+pub const CLAIMABLE: u8 = 8;
+pub const CLAIM_ITEMS: u8 = 0x20;
 pub const SELL_ITEMS: u8 = 0x04;
 
 mod handling;

@@ -6,6 +6,8 @@
 //! offers are explicit; client prices and arbitrary catalog GUIDs grant nothing.
 mod requests;
 pub use requests::{Binding, Call, Error as RpcError, Operation};
+mod inbox;
+pub use inbox::claim;
 mod ledger;
 mod ownership;
 #[cfg(test)]

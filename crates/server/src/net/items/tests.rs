@@ -185,6 +185,28 @@ fn unsupported_file_and_items_warn_without_payloads_or_storage_access() {
     assert!(!output.contains("do-not-log"), "{output}");
 }
 
+#[test]
+fn inbox_rejects_truncated_claim_and_unknown_payload_with_correlated_status() {
+    let repo = Arc::new(MemoryRepository::default());
+    let service = Service::new(repo.clone(), catalog());
+    for opcode in [items::CLAIM_ITEMS, 0x80] {
+        let mut exchanges = Exchanges::new(Some(service.bind(account(1))), 1);
+        let mut listener = PlayerListener::new(123);
+        transfer(
+            &mut listener,
+            1,
+            b"Items",
+            vec![5, 4, 3, 2, opcode, 1, 0, 0, 0],
+        );
+        exchanges.start(&mut listener, 1, Timestamp(1));
+        assert_eq!(
+            exchanges.pending[1].as_ref().unwrap().bytes,
+            [5, 4, 3, 2, 3]
+        );
+        assert_eq!(repo.snapshot(account(1)), Err(nfs_storage::Error::Absent));
+    }
+}
+
 /// Exercise File framing/acknowledgement for the item update integration tests.
 pub(in crate::net) fn deliver_notification(exchanges: &mut Exchanges) -> items::UpdateNotification {
     let response = exchanges.pending[0].take().unwrap();
