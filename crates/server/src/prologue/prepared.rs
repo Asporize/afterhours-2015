@@ -242,6 +242,8 @@ impl Content {
                 ai_items,
             );
         };
+        let roster = index.collectible_roster()?;
+        let messages = index.message_catalog()?;
         cache.prepare(
             "complete-prologue",
             &serde_json::to_vec(&parent)
@@ -250,6 +252,7 @@ impl Content {
                 tracing::info!(bytes = bytes.len(), "validating complete prologue cache");
                 let snapshot: Snapshot = serde_json::from_slice(bytes)
                     .map_err(|e| ContentError::Content(format!("prepared prologue decode: {e}")))?;
+                snapshot.volumes.validate_collectibles(&roster, &messages)?;
                 snapshot.finish(items, vehicles, ai_items)
             },
             || {

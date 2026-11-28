@@ -58,7 +58,7 @@ pub struct EventVolume {
     pub notifications: Vec<Endpoint>,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorldVolumes {
     /// Event start volumes (participant memberships).
     pub events: BTreeSet<Endpoint>,
@@ -75,7 +75,6 @@ pub struct WorldVolumes {
     pub driving_order: Vec<Endpoint>,
     pub vista_views: Vec<nfs_content::events::vista::View>,
     /// Collectible placements in volume endpoint order.
-    #[serde(default)]
     pub collectibles: Vec<nfs_content::collectibles::Placement>,
     /// `CopSpawnPatrolEntityData` serializers: the client's patrol requests
     /// (m0 `[scene, player]`, no arguments) get no host answer (official
@@ -119,6 +118,82 @@ impl WorldVolumes {
             volumes.vista_views.push(index.vista_view(spot)?);
         }
         Ok(volumes)
+    }
+
+    pub(crate) fn validate_collectibles(
+        &self,
+        roster: &BTreeMap<
+            String,
+            (
+                nfs_content::collectibles::Kind,
+                nfs_services::collectibles::Spot,
+            ),
+        >,
+        messages: &nfs_content::messages::Catalog,
+    ) -> Result<(), nfs_content::Error> {
+        use nfs_content::collectibles::Kind;
+        let bad = || nfs_content::Error::Cache("prepared collectible invariants");
+        if self.collectibles.len() != roster.len()
+            || self.vista_views.len() > roster.len()
+            || !self
+                .collectibles
+                .windows(2)
+                .all(|pair| pair[0].volume < pair[1].volume)
+        {
+            return Err(bad());
+        }
+        let mut ids = BTreeSet::new();
+        let mut endpoints = BTreeSet::new();
+        let mut views = self.vista_views.iter();
+        for spot in &self.collectibles {
+            let &(kind, metadata) = roster.get(&spot.id).ok_or_else(bad)?;
+            if !ids.insert(&spot.id)
+                || !self.spots.contains(&spot.volume)
+                || spot.prompt.is_some() != (kind != Kind::Donut)
+            {
+                return Err(bad());
+            }
+            let accept = match (kind, spot.donor) {
+                (Kind::Donor, Some(donor))
+                    if Some(donor.part) == metadata.part
+                        && donor.bounds.valid()
+                        && messages
+                            .by_hash(donor.message_hash)
+                            .is_some_and(|m| m.persisted) =>
+                {
+                    Some(donor.accept)
+                }
+                (Kind::Vista, None) => {
+                    let view = views.next().ok_or_else(bad)?;
+                    if view.id != spot.id
+                        || view.volume != spot.volume
+                        || view.launcher != spot.launcher
+                        || !view.valid()
+                    {
+                        return Err(bad());
+                    }
+                    Some(view.accept)
+                }
+                (Kind::Donut, None) => None,
+                _ => return Err(bad()),
+            };
+            for endpoint in [spot.volume, spot.launcher, spot.collected]
+                .into_iter()
+                .chain(spot.prompt)
+                .chain(accept)
+            {
+                if endpoint.scene_key != spot.volume.scene_key
+                    || endpoint.serializer >= nfs_world::replication::sublevel::MAX_SERIALIZERS
+                    || !endpoints.insert(endpoint)
+                {
+                    return Err(bad());
+                }
+            }
+        }
+        if views.next().is_some() {
+            return Err(bad());
+        }
+        Ok(())
     }
 
     pub fn classify(roster: &[Entry], bindings: &[Binding]) -> Result<Self, nfs_content::Error> {

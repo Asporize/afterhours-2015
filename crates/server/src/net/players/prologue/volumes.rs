@@ -442,6 +442,9 @@ impl PlayerListener {
         let Some(sent) = self.pending_rpcs.pop_front() else {
             return;
         };
+        if let Some(vista) = &mut self.vista {
+            vista.sent(sent, self.world_ms);
+        }
         self.world_volumes
             .observe(&self.participants, &[sent], self.pending_rpcs.iter());
     }
@@ -451,6 +454,11 @@ impl PlayerListener {
         let Some((_, calls)) = self.pending_entries.pop_front() else {
             return;
         };
+        if let Some(vista) = &mut self.vista {
+            for &call in &calls {
+                vista.sent(call, self.world_ms);
+            }
+        }
         self.world_volumes
             .observe(&self.participants, &calls, std::iter::empty());
     }
@@ -1251,11 +1259,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn vista_spawns_the_bound_camera_and_stops_it_once_at_its_deadline() {
+    fn fixture_view() -> nfs_content::events::vista::View {
         use nfs_content::events::{Binding, Field, Layout, vista::View};
         use nfs_world::replication::entity::{Kind, creation::Asset};
-        let (mut listener, participant, _) = at_drive_boundary();
         let layout = |type_id, kinds: Vec<(Kind, Option<Binding>)>| Layout {
             blueprint: format!("fixture{type_id}"),
             asset: Asset {
@@ -1280,7 +1286,7 @@ mod tests {
                 })
                 .collect(),
         };
-        let view = View {
+        View {
             id: "test".into(),
             volume: site(70),
             launcher: site(32),
@@ -1308,7 +1314,13 @@ mod tests {
             state: 1,
             duration_ms: 100,
             finish_events: vec![(1, 2)],
-        };
+        }
+    }
+
+    #[test]
+    fn vista_spawns_the_bound_camera_and_stops_it_once_at_its_deadline() {
+        let (mut listener, participant, _) = at_drive_boundary();
+        let view = fixture_view();
         let (mut active, records) =
             crate::net::players::vista::start(&mut listener.players, &view, 0, participant, 200)
                 .unwrap();
@@ -1328,6 +1340,142 @@ mod tests {
         assert!(
             matches!(calls.as_slice(),[HostRpc::Event(f), HostRpc::SequenceStop(s)] if f.target.ghost==active.camera && s.sequence==active.camera)
         );
+    }
+
+    #[test]
+    fn vista_timeout_releases_only_its_entities_and_accepts_a_new_view() {
+        use super::super::tests::{native_completion, send};
+        let (mut listener, participant, _) = at_drive_boundary();
+        listener.advance_prologue().unwrap();
+        super::super::tests::send_all(&mut listener);
+        listener.progression = Some(Arc::new(
+            crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap(),
+        ));
+        let view = fixture_view();
+        let volumes = &mut Arc::make_mut(listener.prologue.as_mut().unwrap()).volumes;
+        volumes.vista_views.push(view.clone());
+        let (scene, selector) = listener
+            .players
+            .objects()
+            .scene_endpoint(view.volume.scene_key, view.volume.serializer)
+            .unwrap();
+        assert!(send(
+            &mut listener,
+            1,
+            47,
+            crossing(scene, selector, participant, 2, 0).span()
+        ));
+        let (scene, selector) = listener
+            .players
+            .objects()
+            .scene_endpoint(view.accept.scene_key, view.accept.serializer)
+            .unwrap();
+        let press = participant_event(scene, selector, participant, 0);
+        assert!(send(&mut listener, 2, 47, press.span()));
+        let first = listener.vista.clone().unwrap();
+        let start = listener.world_ms;
+        listener.advance_vistas(start + view.duration_ms).unwrap();
+        listener.world_ms = start + 60_000;
+        listener.advance_vistas(listener.world_ms).unwrap();
+        assert!(listener.vista.is_some(), "unsent stop must not expire");
+        super::super::tests::send_all(&mut listener);
+        let until = listener.world_ms + crate::net::players::vista::ACK_TIMEOUT_MS;
+        listener.advance_vistas(until - 1).unwrap();
+        assert!(listener.vista.is_some());
+        let done = |camera| {
+            native_completion(nfs_world::sequences::Completed {
+                sequence: camera,
+                participant,
+            })
+        };
+        listener.world_ms = until;
+        assert!(send(&mut listener, 3, 47, done(first.camera).span()));
+        assert!(listener.story_pending.is_empty());
+        listener
+            .pending
+            .resize(MAX_PENDING, returning::empty_section());
+        listener.advance_vistas(until).unwrap();
+        assert!(listener.players.objects().get(first.camera).is_some());
+        listener.pending.clear();
+        listener.advance_vistas(until).unwrap();
+        assert!(listener.vista.is_none());
+        assert_eq!(
+            listener.pending.back().unwrap().deleted,
+            [first.camera, first.mode]
+        );
+        assert!(listener.players.objects().retired(first.camera));
+        assert!(listener.players.objects().retired(first.mode));
+        assert!(listener.story_pending.is_empty());
+        super::super::tests::send_all(&mut listener);
+        assert!(send(&mut listener, 4, 47, press.span()));
+        let second = listener.vista.clone().unwrap();
+        assert_ne!(first.camera, second.camera);
+        assert!(send(&mut listener, 5, 47, done(first.camera).span()));
+        assert!(listener.story_pending.is_empty());
+        listener.world_ms += view.duration_ms;
+        listener.advance_vistas(listener.world_ms).unwrap();
+        super::super::tests::send_all(&mut listener);
+        assert!(send(&mut listener, 6, 47, done(second.camera).span()));
+        assert!(listener.vista.is_none());
+        assert_eq!(listener.story_pending.len(), 1);
+    }
+
+    #[test]
+    fn cached_collectibles_require_the_complete_ordered_roster_and_playable_views() {
+        use nfs_content::collectibles::{Kind, Placement};
+        use nfs_services::collectibles::Spot;
+        let view = fixture_view();
+        let mut volumes = WorldVolumes::default();
+        let donut = Placement {
+            id: "donut".into(),
+            volume: site(40),
+            launcher: site(41),
+            collected: site(42),
+            donor: None,
+            prompt: None,
+        };
+        let vista = Placement {
+            id: view.id.clone(),
+            volume: view.volume,
+            launcher: view.launcher,
+            collected: site(33),
+            donor: None,
+            prompt: Some(site(31)),
+        };
+        volumes.spots.extend([donut.volume, vista.volume]);
+        let roster = BTreeMap::from([
+            (donut.id.clone(), (Kind::Donut, Spot { key: 1, part: None })),
+            (vista.id.clone(), (Kind::Vista, Spot { key: 2, part: None })),
+        ]);
+        volumes.collectibles.extend([donut, vista]);
+        volumes.vista_views.push(view);
+        let load = |v: &WorldVolumes| {
+            let bytes = serde_json::to_vec(v).unwrap();
+            let decoded: WorldVolumes = serde_json::from_slice(&bytes).unwrap();
+            decoded.validate_collectibles(&roster, &Default::default())
+        };
+        assert!(load(&volumes).is_ok());
+        let invalid: &[fn(&mut WorldVolumes)] = &[
+            |v| v.collectibles.swap(0, 1),
+            |v| {
+                v.collectibles.pop();
+            },
+            |v| v.collectibles[0].id = v.collectibles[1].id.clone(),
+            |v| v.vista_views.clear(),
+            |v| v.vista_views[0].launcher = site(77),
+            |v| v.vista_views[0].duration_ms = 120_001,
+            |v| v.vista_views[0].state = 99,
+            |v| v.vista_views[0].camera.fields.clear(),
+            |v| {
+                v.vista_views[0].camera.fields[1].binding =
+                    Some(nfs_content::events::Binding::GameMode { serializer: 777 })
+            },
+        ];
+        for mutate in invalid {
+            let mut copy = volumes.clone();
+            mutate(&mut copy);
+            assert!(load(&copy).is_err());
+        }
     }
 
     fn participant_event(
@@ -1364,6 +1512,35 @@ mod tests {
         listener.progression = Some(Arc::new(
             crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap(),
         ));
+        let vehicles = listener.vehicles.as_ref().unwrap();
+        let owner = crate::vehicle_content::population::Owner {
+            connection: HOST_SELECTOR as u8,
+            persona: listener.persona,
+            participant,
+        };
+        let source = listener
+            .prologue
+            .as_ref()
+            .unwrap()
+            .temporary_vehicle(vehicles)
+            .unwrap();
+        listener
+            .population
+            .as_mut()
+            .unwrap()
+            .spawn_temporary_world(&mut listener.players, owner, source, &vehicles.vehicles)
+            .unwrap();
+        let car = listener
+            .players
+            .temporary_vehicle(owner.connection, owner.persona, participant)
+            .unwrap();
+        let physics = listener
+            .players
+            .vehicle_physics(owner.connection, owner.persona, car)
+            .unwrap();
+        let mut motion = physics.decode([0.; 3]).unwrap();
+        let mut center = motion.position;
+        center[2] += 25.;
         let part = [42; 16];
         let volume = site(70);
         let accept = site(30);
@@ -1378,6 +1555,11 @@ mod tests {
                     accept,
                     part,
                     message_hash: 19,
+                    bounds: nfs_content::collectibles::Bounds {
+                        center,
+                        axes: [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],
+                        half_extents: [4., 2., 7.],
+                    },
                 }),
                 launcher: site(32),
                 collected: site(33),
@@ -1403,6 +1585,26 @@ mod tests {
         ));
         assert!(listener.story_pending.is_empty());
         assert!(send(&mut listener, 3, 47, press.span()));
+        assert!(listener.story_pending.is_empty());
+        listener.world_cars.insert(car, (participant, true));
+        assert!(send(&mut listener, 4, 47, press.span()));
+        assert!(listener.story_pending.is_empty());
+        motion.position = center;
+        listener
+            .players
+            .set_vehicle_physics(
+                owner.connection,
+                owner.persona,
+                car,
+                motion
+                    .encode(
+                        [0.; 3],
+                        &replication::vehicle::chassis::Controls::new(4).unwrap(),
+                    )
+                    .unwrap(),
+            )
+            .unwrap();
+        assert!(send(&mut listener, 5, 47, press.span()));
         assert_eq!(listener.story_pending.len(), 1);
         assert_eq!(
             listener.story_pending[0].action,

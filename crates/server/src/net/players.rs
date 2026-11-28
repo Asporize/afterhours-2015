@@ -2015,8 +2015,15 @@ impl Listener for PlayerListener {
                 && let Ok(done) = nfs_world::sequences::Completed::decode(body)
                 && done.sequence == active.camera
             {
-                if !active.stopping || done.participant != active.participant {
+                let Some(deadline) = active.ack_deadline() else {
                     return self.refuse_rpc(replication::Error::Shape, body);
+                };
+                if done.participant != active.participant {
+                    return self.refuse_rpc(replication::Error::Shape, body);
+                }
+                if self.world_ms >= deadline {
+                    // Cleanup can be waiting for replication space. A late reply cannot award the spot.
+                    continue;
                 }
                 let Some(player_index) =
                     players.runtime_index(HOST_SELECTOR as u8, self.persona, done.participant)
@@ -2046,12 +2053,10 @@ impl Listener for PlayerListener {
                         message: None,
                     },
                 });
-                let mut section = returning::empty_section();
-                section.deleted = vec![active.camera, active.mode];
-                if let Err(error) = players.remove_entities(&section.deleted) {
-                    return self.refuse_rpc(error, body);
+                match active.retire(&mut players) {
+                    Ok(section) => deferred_sections.push(section),
+                    Err(error) => return self.refuse_rpc(error, body),
                 }
-                deferred_sections.push(section);
                 tracing::info!(participant=done.participant,spot=%view.id,"vista playback completed; saving collectible");
                 vista = None;
                 continue;
@@ -2732,6 +2737,13 @@ impl Listener for PlayerListener {
                         if self.world_volumes.member(*participant, placement.volume)
                             && activity_inside.get(&(*participant, placement.volume)) == Some(&true)
                             && !self.spot_collected(&placement.id)
+                            && Self::at_donor(
+                                &players,
+                                &world_cars,
+                                self.persona,
+                                *participant,
+                                &donor.bounds,
+                            )
                         {
                             let Some(player_index) = players.runtime_index(
                                 HOST_SELECTOR as u8,

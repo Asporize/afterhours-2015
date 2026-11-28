@@ -20,6 +20,104 @@ pub struct View {
     pub finish_events: Vec<(u32, u32)>,
 }
 
+use nfs_world::replication::{
+    self,
+    entity::creation::{Catalog, Content},
+};
+
+impl View {
+    pub fn blueprints(
+        &self,
+    ) -> Result<
+        (
+            nfs_world::game_mode::authored::Blueprint,
+            nfs_world::sequences::authored::Blueprint,
+            Content,
+        ),
+        replication::Error,
+    > {
+        if [&self.mode, &self.camera].iter().any(|layout| {
+            layout.fields.len() > replication::entity::MAX_SERIALIZERS
+                || layout.catalog.len() > replication::entity::creation::MAX_TYPES
+        }) {
+            return Err(replication::Error::Bound);
+        }
+        let kinds = |layout: &Layout| layout.fields.iter().map(|f| f.kind).collect::<Vec<_>>();
+        let mode = &self.mode;
+        let camera = &self.camera;
+        let mode_bp = nfs_world::game_mode::authored::Blueprint::new(
+            mode.asset,
+            mode.sub_id,
+            mode.bus_count,
+            &kinds(mode),
+        )?;
+        let camera_bp = nfs_world::sequences::authored::Blueprint::new(
+            camera.asset,
+            camera.sub_id,
+            camera.bus_count,
+            &kinds(camera),
+        )?;
+        let entries = mode
+            .catalog
+            .iter()
+            .map(|&(id, n)| {
+                Ok((
+                    u16::try_from(id).map_err(|_| replication::Error::Bound)?,
+                    u16::try_from(n).map_err(|_| replication::Error::Bound)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, replication::Error>>()?;
+        let content = Content::new(
+            vec![Catalog::new(mode.asset.bundle, &entries)?],
+            vec![
+                (mode.asset, mode_bp.profile().clone()),
+                (camera.asset, camera_bp.profile().clone()),
+            ],
+        )?;
+        Ok((mode_bp, camera_bp, content))
+    }
+
+    pub fn valid(&self) -> bool {
+        let scene_field = |i| i < replication::sublevel::MAX_SERIALIZERS;
+        (100..=120_000).contains(&self.duration_ms)
+            && self.finish_events.len() <= nfs_world::logic::MAX_EVENTS
+            && self
+                .finish_events
+                .iter()
+                .all(|&(bus, _)| bus <= u32::from(self.camera.bus_count))
+            && self
+                .managers
+                .iter()
+                .chain([&self.sequence_manager])
+                .all(|&(_, i)| scene_field(i))
+            && self
+                .mode
+                .fields
+                .get(self.state)
+                .is_some_and(|f| f.kind == Kind::RpcReferences)
+            && self.mode.catalog == self.camera.catalog
+            && self.mode.fields.iter().all(|f| match (f.kind, f.binding) {
+                (Kind::RpcReference, Some(Binding::Scene { serializer, .. })) => {
+                    scene_field(serializer)
+                }
+                (Kind::RpcReference, _) => false,
+                (_, binding) => binding.is_none(),
+            })
+            && self
+                .camera
+                .fields
+                .iter()
+                .all(|f| match (f.kind, f.binding) {
+                    (Kind::RpcReference, Some(Binding::GameMode { serializer })) => {
+                        serializer < self.mode.fields.len()
+                    }
+                    (Kind::RpcReference, _) => false,
+                    (_, binding) => binding.is_none(),
+                })
+            && self.blueprints().is_ok()
+    }
+}
+
 impl AssetIndex {
     /// Bind the camera through the sequence table of this placed launcher.
     pub fn vista_view(&mut self, spot: &crate::collectibles::Placement) -> Result<View, Error> {

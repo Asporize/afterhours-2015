@@ -629,7 +629,10 @@ Each vista uses its placed interaction, launcher and camera bindings. Accepting
 the prompt inside the assigned volume starts the participant's view. At the
 end of the authored delay the server sends the camera exit events and stops
 the sequence. The client's completion acknowledgement queues the account
-transaction. The server publishes collected markers from the saved profile.
+transaction. If the client does not acknowledge the stop within 15 seconds of
+its admission to the reliable session queue, the server removes the camera
+and mode without marking the spot. The driver can re-enter the spot to retry.
+The server publishes collected markers from the saved profile.
 
 To check in game, stop at Ventura Downtown, accept the prompt and wait for
 control to return. Check My NFS > Collectibles before and after restarting
@@ -637,10 +640,13 @@ with the same profile. Repeat at another uncollected vista. In the Windows game 
 (`Vista_006`) appeared with a check mark in the Vista Spots collection. The
 client acknowledged the six-second sequence and a separate read of the
 profile database found the collected row. The menu after a full restart
-and playback at the other vistas still need live confirmation.
+still needs live confirmation. Earlier Windows sessions also completed
+`Vista_007` and `Vista_008`.
 
 At a donor car, entering its assigned volume enables the collection prompt.
-Accepting it queues the installed reward and the collection mark in one account
+At pickup the server checks the ready, participant-owned car's replicated
+position against the placed filter's oriented box. An accepted pickup queues
+the installed reward and the collection mark in one account
 transaction. To check this in game, collect a donor part, inspect the parts
 inbox in the garage, then revisit the donor after restarting the same profile.
 

@@ -8,7 +8,7 @@ use crate::{
 };
 use nfs_frostbite::ebx::Value;
 
-fn vector(v: &Value) -> Result<[f32; 3], Error> {
+pub(crate) fn vector(v: &Value) -> Result<[f32; 3], Error> {
     let f = v.as_fields().ok_or_else(|| bad("event locator vector"))?;
     let mut out = [0.; 3];
     for (i, k) in ["x", "y", "z"].iter().enumerate() {

@@ -3,14 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::*;
-use nfs_content::events::{Binding, Layout, vista::View};
+use nfs_content::events::{Binding, vista::View};
 use nfs_world::{
     game_mode::Arguments,
     participants::HostRpc,
-    replication::{
-        Error, Record,
-        entity::creation::{Catalog, Content},
-    },
+    replication::{Error, Record},
     sequences,
 };
 
@@ -20,12 +17,14 @@ pub(super) struct Playing {
     pub participant: u16,
     pub mode: u16,
     pub camera: u16,
-    due: u64,
-    pub stopping: bool,
+    phase: Phase,
 }
 
-fn kinds(layout: &Layout) -> Vec<replication::entity::Kind> {
-    layout.fields.iter().map(|f| f.kind).collect()
+#[derive(Clone, Debug)]
+enum Phase {
+    Viewing { stop_at: u64 },
+    StopQueued,
+    AwaitingAck { deadline: u64 },
 }
 
 pub(super) fn start(
@@ -37,35 +36,7 @@ pub(super) fn start(
 ) -> Result<(Playing, Vec<Record>), Error> {
     let mode = &view.mode;
     let camera = &view.camera;
-    let mode_bp = nfs_world::game_mode::authored::Blueprint::new(
-        mode.asset,
-        mode.sub_id,
-        mode.bus_count,
-        &kinds(mode),
-    )?;
-    let camera_bp = sequences::authored::Blueprint::new(
-        camera.asset,
-        camera.sub_id,
-        camera.bus_count,
-        &kinds(camera),
-    )?;
-    let entries = mode
-        .catalog
-        .iter()
-        .map(|&(id, n)| {
-            Ok((
-                u16::try_from(id).map_err(|_| Error::Bound)?,
-                u16::try_from(n).map_err(|_| Error::Bound)?,
-            ))
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    let content = Content::new(
-        vec![Catalog::new(mode.asset.bundle, &entries)?],
-        vec![
-            (mode.asset, mode_bp.profile().clone()),
-            (camera.asset, camera_bp.profile().clone()),
-        ],
-    )?;
+    let (mode_bp, camera_bp, content) = view.blueprints()?;
     let scene = |(key, i)| {
         players
             .objects()
@@ -119,14 +90,42 @@ pub(super) fn start(
             participant,
             mode,
             camera,
-            due: now.saturating_add(view.duration_ms),
-            stopping: false,
+            phase: Phase::Viewing {
+                stop_at: now.saturating_add(view.duration_ms),
+            },
         },
         records,
     ))
 }
 
+// The transport already retries reliable calls. Expiry releases the view without awarding it.
+pub(super) const ACK_TIMEOUT_MS: u64 = 15_000;
+
 impl Playing {
+    pub fn ack_deadline(&self) -> Option<u64> {
+        match self.phase {
+            Phase::AwaitingAck { deadline } => Some(deadline),
+            _ => None,
+        }
+    }
+
+    pub fn sent(&mut self, rpc: HostRpc, now: u64) {
+        if matches!(self.phase, Phase::StopQueued)
+            && matches!(rpc, HostRpc::SequenceStop(stop) if stop.sequence == self.camera)
+        {
+            self.phase = Phase::AwaitingAck {
+                deadline: now.saturating_add(ACK_TIMEOUT_MS),
+            };
+        }
+    }
+
+    pub fn retire(&self, players: &mut Players) -> Result<Section, Error> {
+        let mut section = returning::empty_section();
+        section.deleted = vec![self.camera, self.mode];
+        players.remove_entities(&section.deleted)?;
+        Ok(section)
+    }
+
     pub fn stop_due(
         &mut self,
         view: &View,
@@ -134,7 +133,7 @@ impl Playing {
         now: u64,
         responses: &mut Vec<HostRpc>,
     ) -> Result<(), Error> {
-        if self.stopping || now < self.due {
+        if !matches!(self.phase, Phase::Viewing { stop_at } if now >= stop_at) {
             return Ok(());
         }
         for &(entity, event) in &view.finish_events {
@@ -154,7 +153,7 @@ impl Playing {
             sequence: self.camera,
             serial,
         }));
-        self.stopping = true;
+        self.phase = Phase::StopQueued;
         tracing::info!(
             participant = self.participant,
             camera = self.camera,
@@ -179,7 +178,17 @@ impl PlayerListener {
                 .vista_views
                 .get(active.view)
                 .ok_or(Error::Shape)?;
-            if view.finish_events.len()
+            if active
+                .ack_deadline()
+                .is_some_and(|deadline| now_ms >= deadline)
+            {
+                if self.pending.len() < MAX_PENDING {
+                    let section = active.retire(&mut self.players)?;
+                    self.pending.push_back(section);
+                    tracing::info!(spot=%view.id, "vista acknowledgement timed out");
+                    self.vista = None;
+                }
+            } else if view.finish_events.len()
                 < nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
             {
                 let mut calls = Vec::new();

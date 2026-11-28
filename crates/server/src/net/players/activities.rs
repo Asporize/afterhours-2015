@@ -25,6 +25,28 @@ const MAX_INSIDE: usize = 4096;
 pub(super) type Inside = BTreeMap<(u16, Site), bool>;
 
 impl PlayerListener {
+    /// Use the staged world so an accepted movement update in the same frame counts.
+    pub(super) fn at_donor(
+        players: &Players,
+        cars: &BTreeMap<u16, (u16, bool)>,
+        persona: u64,
+        participant: u16,
+        bounds: &nfs_content::collectibles::Bounds,
+    ) -> bool {
+        let mut ready = cars
+            .iter()
+            .filter(|(_, state)| **state == (participant, true));
+        let (Some((&car, _)), None) = (ready.next(), ready.next()) else {
+            return false;
+        };
+        let connection = HOST_SELECTOR as u8;
+        players.owns_participant_vehicle(connection, persona, participant, car)
+            && players
+                .vehicle_physics(connection, persona, car)
+                .and_then(|physics| physics.decode([0.; 3]))
+                .is_ok_and(|motion| bounds.contains(motion.position))
+    }
+
     pub(super) fn spot_collected(&self, id: &str) -> bool {
         let key = nfs_services::persistent::key;
         self.persistent
