@@ -150,12 +150,9 @@ impl AssetIndex {
                     == Some((spot.launcher.scene_key, spot.launcher.serializer))
             })
             .ok_or_else(|| bad("vista launcher"))?;
-        let accept = sibling(&nodes, "LocalParticipantEventEntityData", &launcher.site)?;
-        let (scene_key, serializer) = scenes.endpoint(&mut graph, &accept.site)?;
-        let accept = SceneEndpoint {
-            scene_key,
-            serializer,
-        };
+        let accept = spot
+            .accept
+            .ok_or_else(|| bad("missing vista interaction"))?;
         let managers = graph.read(scenes.roots[&sequences.manager_scene].clone())?;
         let mut roots = [(0, 0); 3];
         for (slot, class) in MANAGER_CLASSES.iter().enumerate() {

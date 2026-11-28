@@ -2710,16 +2710,11 @@ impl Listener for PlayerListener {
             if let Some(content) = self.prologue.as_ref()
                 && let Some((site, envelope, route)) = Self::client_site(&players, body)
             {
-                let view = content
+                let placement = content
                     .volumes
-                    .vista_views
+                    .collectibles
                     .iter()
-                    .enumerate()
-                    .find(|(_, v)| v.accept == site);
-                let placement = content.volumes.collectibles.iter().find(|spot| {
-                    spot.donor.is_some_and(|donor| donor.accept == site)
-                        || view.is_some_and(|(_, view)| view.volume == spot.volume)
-                });
+                    .find(|spot| spot.accept == Some(site));
                 if let Some(placement) = placement {
                     let [_, participant] = envelope.references() else {
                         return self.refuse_rpc(replication::Error::Shape, body);
@@ -2784,8 +2779,13 @@ impl Listener for PlayerListener {
                             },
                         });
                         tracing::info!(spot=%placement.id, participant, "donor collection requested");
-                    } else if let Some((index, view)) = view
-                        && vista.is_none()
+                    } else if vista.is_none()
+                        && let Some((index, view)) = content
+                            .volumes
+                            .vista_views
+                            .iter()
+                            .enumerate()
+                            .find(|(_, view)| view.volume == placement.volume)
                     {
                         let (playing, created) = match vista::start(
                             &mut players,

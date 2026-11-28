@@ -1221,6 +1221,7 @@ mod tests {
                 id: "Vista_Test".into(),
                 volume,
                 prompt: Some(prompt),
+                accept: Some(site(30)),
                 bounds: Some(test_bounds([0.; 3])),
                 donor: None,
                 launcher: site(32),
@@ -1275,6 +1276,7 @@ mod tests {
         nfs_content::collectibles::Placement {
             id: view.id.clone(),
             volume: view.volume,
+            accept: Some(view.accept),
             launcher: view.launcher,
             collected: site(33),
             donor: None,
@@ -1466,6 +1468,7 @@ mod tests {
             collected: site(42),
             donor: None,
             prompt: None,
+            accept: None,
             bounds: None,
         };
         let vista = vista_placement(&view, test_bounds([0.; 3]));
@@ -1475,9 +1478,9 @@ mod tests {
             launcher: site(index + 1),
             collected: site(index + 2),
             prompt: Some(site(index + 3)),
+            accept: Some(site(index + 4)),
             bounds: Some(test_bounds([0.; 3])),
             donor: Some(nfs_content::collectibles::Donor {
-                accept: site(index + 4),
                 part: [2; 16],
                 message_hash: hash,
             }),
@@ -1530,6 +1533,7 @@ mod tests {
             |v| v.collectibles[2].donor.as_mut().unwrap().message_hash = 19,
             |v| v.collectibles[1].bounds.as_mut().unwrap().center[0] += 5.,
             |v| v.vista_views.clear(),
+            |v| v.vista_views[0].accept = site(77),
             |v| v.vista_views[0].launcher = site(77),
             |v| v.vista_views[0].duration_ms = 120_001,
             |v| v.vista_views[0].state = 99,
@@ -1544,6 +1548,51 @@ mod tests {
             mutate(&mut copy);
             assert!(load(&copy).is_err());
         }
+    }
+
+    #[test]
+    fn cached_vista_interactions_must_match_each_installed_spot_in_the_same_scene() {
+        use nfs_content::collectibles::{Kind, Placement};
+        use nfs_services::collectibles::Spot;
+        let first = fixture_view();
+        let second = nfs_content::events::vista::View {
+            id: "second".into(),
+            volume: site(80),
+            launcher: site(81),
+            accept: site(82),
+            ..first.clone()
+        };
+        let bounds = test_bounds([0.; 3]);
+        let installed = vec![
+            vista_placement(&first, bounds),
+            Placement {
+                prompt: Some(site(83)),
+                collected: site(84),
+                ..vista_placement(&second, bounds)
+            },
+        ];
+        let roster = BTreeMap::from([
+            (first.id.clone(), (Kind::Vista, Spot { key: 1, part: None })),
+            (
+                second.id.clone(),
+                (Kind::Vista, Spot { key: 2, part: None }),
+            ),
+        ]);
+        let mut volumes = WorldVolumes {
+            spots: installed.iter().map(|p| p.volume).collect(),
+            collectibles: installed.clone(),
+            vista_views: vec![first, second],
+            ..Default::default()
+        };
+        assert!(volumes.validate_collectibles(&roster, &installed).is_ok());
+        let (first, second) = volumes.vista_views.split_at_mut(1);
+        std::mem::swap(&mut first[0].accept, &mut second[0].accept);
+        assert!(volumes.validate_collectibles(&roster, &installed).is_err());
+        // Even two mutually consistent cached lists must match the installation.
+        for (spot, view) in volumes.collectibles.iter_mut().zip(&volumes.vista_views) {
+            spot.accept = Some(view.accept);
+        }
+        assert!(volumes.validate_collectibles(&roster, &installed).is_err());
     }
 
     fn participant_event(
@@ -1664,8 +1713,8 @@ mod tests {
                 id: "Donor_Test".into(),
                 volume,
                 prompt: Some(site(31)),
+                accept: Some(accept),
                 donor: Some(nfs_content::collectibles::Donor {
-                    accept,
                     part,
                     message_hash: 19,
                 }),

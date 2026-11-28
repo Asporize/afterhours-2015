@@ -151,33 +151,32 @@ impl WorldVolumes {
             if !ids.insert(&spot.id)
                 || !self.spots.contains(&spot.volume)
                 || spot.prompt.is_some() != (kind != Kind::Donut)
+                || spot.accept.is_some() != spot.prompt.is_some()
                 || spot.bounds.is_some() != spot.prompt.is_some()
                 || spot.bounds.is_some_and(|bounds| !bounds.valid())
             {
                 return Err(bad());
             }
-            let accept = match (kind, spot.donor) {
-                (Kind::Donor, Some(donor)) if Some(donor.part) == metadata.part => {
-                    Some(donor.accept)
-                }
+            match (kind, spot.donor) {
+                (Kind::Donor, Some(donor)) if Some(donor.part) == metadata.part => {}
                 (Kind::Vista, None) => {
                     let view = views.next().ok_or_else(bad)?;
                     if view.id != spot.id
                         || view.volume != spot.volume
                         || view.launcher != spot.launcher
+                        || Some(view.accept) != spot.accept
                         || !view.valid()
                     {
                         return Err(bad());
                     }
-                    Some(view.accept)
                 }
-                (Kind::Donut, None) => None,
+                (Kind::Donut, None) => {}
                 _ => return Err(bad()),
-            };
+            }
             for endpoint in [spot.volume, spot.launcher, spot.collected]
                 .into_iter()
                 .chain(spot.prompt)
-                .chain(accept)
+                .chain(spot.accept)
             {
                 if endpoint.scene_key != spot.volume.scene_key
                     || endpoint.serializer >= nfs_world::replication::sublevel::MAX_SERIALIZERS

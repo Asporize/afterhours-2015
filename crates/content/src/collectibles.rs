@@ -92,13 +92,14 @@ pub struct Placement {
     pub bounds: Option<Bounds>,
     /// Set membership controlling the local interaction prompt.
     pub prompt: Option<crate::events::discovery::Endpoint>,
+    /// Local participant event belonging to this placed interactive spot.
+    pub accept: Option<crate::events::discovery::Endpoint>,
     pub collected: crate::events::discovery::Endpoint,
     pub launcher: crate::events::discovery::Endpoint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Donor {
-    pub accept: crate::events::discovery::Endpoint,
     pub part: [u8; 16],
     pub message_hash: u32,
 }
@@ -287,7 +288,6 @@ impl AssetIndex {
                 let donor = if let Some(message_hash) = message_hash {
                     Some(Donor {
                         message_hash,
-                        accept: endpoint("LocalParticipantEventEntityData")?,
                         part: roster[&id]
                             .part
                             .ok_or_else(|| bad("missing donor reward"))?,
@@ -295,14 +295,18 @@ impl AssetIndex {
                 } else {
                     None
                 };
-                let prompt = if interactive {
-                    Some(endpoint("SetClientNotificationEntityData")?)
+                let (prompt, accept) = if interactive {
+                    (
+                        Some(endpoint("SetClientNotificationEntityData")?),
+                        Some(endpoint("LocalParticipantEventEntityData")?),
+                    )
                 } else {
-                    None
+                    (None, None)
                 };
                 placements.push(Placement {
                     id,
                     prompt,
+                    accept,
                     donor,
                     bounds,
                     volume: endpoint("VolumeParticipantSetFilterEntityData")?,
