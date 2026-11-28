@@ -123,6 +123,7 @@ fn run(cache: &Path, game: &Path) -> Result<serde_json::Value, String> {
                     focus: &focus,
                     random: now as u32,
                     preserved: &[],
+                    level_ready: &|_| true,
                 },
             )
             .map_err(|e| format!("population tick {now}: {e:?}"))?;
@@ -171,6 +172,7 @@ fn run(cache: &Path, game: &Path) -> Result<serde_json::Value, String> {
                 focus: &[],
                 random: 0,
                 preserved: &[],
+                level_ready: &|_| true,
             },
         )
         .map_err(error)?;

@@ -81,6 +81,8 @@ pub struct Input<'a> {
     pub random: u32,
     /// Participants still owned by an active game mode's preserve property.
     pub preserved: &'a [u16],
+    /// Whether this observer has reported loading the vehicle bundle.
+    pub level_ready: &'a dyn Fn(u16) -> bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -403,6 +405,7 @@ impl Population {
             focus,
             random,
             preserved,
+            level_ready,
         } = input;
         if self.clock.is_some_and(|clock| now < clock)
             || focus.len() > 128
@@ -535,6 +538,21 @@ impl Population {
                     && changes.spawned.is_none()
                     && world.ai_count() < ai::MAX_AI =>
                 {
+                    // Publish the registration first. Putting a new scene into the
+                    // reliable world queue before its load report can stall every
+                    // subsequent update, including unrelated free-roam prompts.
+                    let provider = &next.content.data.personas[active.persona];
+                    let definition = next
+                        .content
+                        .vehicles
+                        .definition(&provider.preset.vehicle)
+                        .ok_or(Error::Shape)?;
+                    let level = meshes
+                        .resolve_mesh(&definition.bundle, &mut changes.messages)
+                        .map_err(|_| Error::Shape)?;
+                    if !level_ready(level) {
+                        continue;
+                    }
                     next.hand_over(
                         &mut world,
                         &mut meshes,

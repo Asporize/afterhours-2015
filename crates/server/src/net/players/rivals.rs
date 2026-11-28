@@ -128,7 +128,11 @@ impl PlayerListener {
         Ok(Some(locations))
     }
 
-    pub(in crate::net) fn advance_rivals(&mut self, now: u64) -> Result<(), replication::Error> {
+    pub(in crate::net) fn advance_rivals(
+        &mut self,
+        now: u64,
+        level_ready: &dyn Fn(u16) -> bool,
+    ) -> Result<(), replication::Error> {
         if self.ai_busy() {
             return Ok(());
         }
@@ -165,6 +169,7 @@ impl PlayerListener {
                 focus: &focus,
                 random: crate::seeds::OsRandom.next_u32(),
                 preserved: &preserved,
+                level_ready,
             },
         )?;
         let mut entries: Vec<_> = split_scenes(
@@ -787,11 +792,11 @@ mod tests {
         listener.session_backlog = 2;
         assert!(listener.disable_rivals());
         assert!(!listener.disable_rivals());
-        listener.advance_rivals(1).unwrap();
+        listener.advance_rivals(1, &|_| true).unwrap();
         assert_eq!(listener.rival_population.as_ref().unwrap().count(), 1);
         assert!(listener.pending_entries.is_empty());
         listener.session_backlog = 0;
-        listener.advance_rivals(2).unwrap();
+        listener.advance_rivals(2, &|_| true).unwrap();
         assert!(listener.movement_objects().is_empty());
         assert_eq!(listener.pending_entries.len(), 3);
         let (section, calls) = &listener.pending_entries[0];

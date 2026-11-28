@@ -1429,7 +1429,8 @@ pub async fn run_world<I: WorldIo>(
                 "owned traffic rejected; spawning disabled for this session"
             );
         }
-        if let Err(error) = listener.advance_rivals(io.now_ms())
+        if let Err(error) =
+            listener.advance_rivals(io.now_ms(), &|level| host.level_reported(level))
             && listener.disable_rivals()
         {
             warn!(

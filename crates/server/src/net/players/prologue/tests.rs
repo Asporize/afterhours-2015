@@ -408,7 +408,7 @@ pub(in crate::net::players) fn tick_with_normal_presentation(
     listener.advance_level_poll(now)?;
     listener.advance_settled(now)?;
     listener.advance_traffic(now)?;
-    listener.advance_rivals(now)?;
+    listener.advance_rivals(now, &|_| true)?;
     listener.advance_scoring(now)?;
     listener.advance_events(now)?;
     crate::net::players::test_wire::assert_wire_ready(listener, before);

@@ -250,6 +250,7 @@ fn input(now: u64, focus: &[Focus]) -> Input<'_> {
         focus,
         random: 12_345,
         preserved: &[],
+        level_ready: &|_| true,
     }
 }
 
@@ -676,6 +677,61 @@ fn empty_focus_retires_all_cohorts_and_a_fresh_session_has_no_rivals() {
     assert_eq!((p.count(), world.ai_count(), c.deleted.len()), (0, 0, 48));
     let (fresh, other, _, _) = fixture(1);
     assert_eq!((fresh.count(), other.ai_count()), (0, 0));
+}
+
+#[test]
+fn missing_rival_load_report_leaves_world_queue_free_until_the_exact_level_is_ready() {
+    let (mut p, mut world, mut registry, _) = fixture_mode(1, false);
+    let near = [focus()];
+    let first = p
+        .advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            Input {
+                level_ready: &|_| false,
+                ..input(0, &near)
+            },
+        )
+        .unwrap();
+    let level = registry.mesh_level("car/test_bundle").unwrap();
+    let key = name_key(b"car/test_bundle").unwrap();
+    assert!(first.activated.is_some() && first.spawned.is_none());
+    assert!(
+        first.messages.iter().any(
+            |m| matches!(m,Message::Registrations(r) if r.entries.iter().any(|e|e.next==level))
+        )
+    );
+    assert!(world.objects().scene(key).is_none());
+    let waiting = p
+        .advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            Input {
+                level_ready: &|id| id != level,
+                ..input(1, &near)
+            },
+        )
+        .unwrap();
+    assert!(waiting.messages.is_empty() && waiting.records.is_empty());
+    assert_eq!(world.ai_count(), 0);
+    let loaded = p
+        .advance(
+            &mut world,
+            &mut registry,
+            1,
+            100,
+            Input {
+                level_ready: &|id| id == level,
+                ..input(2, &near)
+            },
+        )
+        .unwrap();
+    assert!(loaded.spawned.is_some() && world.objects().scene(key).is_some());
+    assert_eq!(world.ai_count(), 1);
 }
 
 #[test]

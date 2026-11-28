@@ -733,6 +733,11 @@ impl Host {
         Ok(n)
     }
 
+    /// A load report belongs to this connection and the exact registered level.
+    pub fn level_reported(&self, level: u16) -> bool {
+        matches!(&self.stage,Stage::Running{world,..} if world.reported.contains(&level))
+    }
+
     pub fn registration_progress(&self) -> (usize, usize) {
         let reported = match &self.stage {
             Stage::Running { world, .. } => world.reported.len(),
