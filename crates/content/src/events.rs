@@ -40,6 +40,7 @@ mod sequence;
 pub(crate) mod spatial;
 mod standings;
 mod values;
+pub mod vista;
 use values::{Evaluator, Number, name};
 
 pub const MAX_CHECKPOINTS: usize = 255;

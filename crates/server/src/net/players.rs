@@ -28,6 +28,7 @@ mod equipment;
 mod events;
 mod garage;
 mod recommendations;
+mod vista;
 pub(super) use equipment::EquipmentRequest;
 pub(super) use garage::{GarageOperation, GarageRequest};
 pub(super) use scoring::{AwardRequest, Credited};
@@ -198,6 +199,8 @@ pub(super) struct PlayerListener {
     /// Last driven-distance sample per participant (position, seconds).
     tutorial_samples: BTreeMap<u16, ([f64; 3], f64)>,
     /// Last reported inside value per participant and assigned volume.
+    vista: Option<vista::Playing>,
+    collected_markers: BTreeSet<(u16, u16)>,
     activity_inside: activities::Inside,
     /// Participants whose client reported a licence this session.
     licence_reported: BTreeSet<u16>,
@@ -1045,6 +1048,8 @@ impl PlayerListener {
             mode_notified: BTreeMap::new(),
             tutorials: BTreeMap::new(),
             tutorial_samples: BTreeMap::new(),
+            vista: None,
+            collected_markers: Default::default(),
             activity_inside: BTreeMap::new(),
             licence_reported: BTreeSet::new(),
             held_alive: BTreeMap::new(),
@@ -1560,6 +1565,7 @@ impl Listener for PlayerListener {
         let mut held_alive = self.held_alive.clone();
         licence_reported
             .retain(|&p| players.owns_participant(HOST_SELECTOR as u8, self.persona, p));
+        let mut vista = self.vista.clone();
         let mut activity_inside = self.activity_inside.clone();
         let mut intro_modes = self.intro_modes.clone();
         let mut intro_movies = self.intro_movies.clone();
@@ -2005,6 +2011,48 @@ impl Listener for PlayerListener {
         let mut garage_commands = self.garage_commands.clone();
         let delegated = self.delegated_ai(&players);
         for body in rpcs {
+            if let Some(active) = vista.as_ref()
+                && let Ok(done) = nfs_world::sequences::Completed::decode(body)
+                && done.sequence == active.camera
+            {
+                if !active.stopping || done.participant != active.participant {
+                    return self.refuse_rpc(replication::Error::Shape, body);
+                }
+                let Some(player_index) =
+                    players.runtime_index(HOST_SELECTOR as u8, self.persona, done.participant)
+                else {
+                    return self.refuse_rpc(replication::Error::UnknownObject, body);
+                };
+                let Some(progression) = self.progression.clone() else {
+                    return self.refuse_rpc(replication::Error::Unsupported, body);
+                };
+                if story_pending.len() >= MAX_PENDING {
+                    return self.refuse_rpc(replication::Error::Bound, body);
+                }
+                let Some(view) = self
+                    .prologue
+                    .as_ref()
+                    .and_then(|p| p.volumes.vista_views.get(active.view))
+                else {
+                    return self.refuse_rpc(replication::Error::Shape, body);
+                };
+                let key = nfs_services::persistent::key(&view.id.to_ascii_lowercase());
+                story_pending.push_back(super::items::story::Request {
+                    participant: done.participant,
+                    player_index: player_index.into(),
+                    progression,
+                    action: super::items::story::Action::Vista { key },
+                });
+                let mut section = returning::empty_section();
+                section.deleted = vec![active.camera, active.mode];
+                if let Err(error) = players.remove_entities(&section.deleted) {
+                    return self.refuse_rpc(error, body);
+                }
+                deferred_sections.push(section);
+                tracing::info!(participant=done.participant,spot=%view.id,"vista playback completed; saving collectible");
+                vista = None;
+                continue;
+            }
             match Self::livery_cache_update(self.roles.as_ref(), &players, self.persona, body) {
                 Ok(Some(invalidation)) => {
                     responses.push(nfs_world::participants::HostRpc::LiveryInvalidation(
@@ -2648,6 +2696,63 @@ impl Listener for PlayerListener {
                         return self.refuse_rpc(error, body);
                     }
                 }
+            }
+            if let Some(content) = self.prologue.as_ref()
+                && let Some((site, refs, method)) = Self::client_site(&players, body)
+                && let Some((index, view)) = content
+                    .volumes
+                    .vista_views
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v.accept == site)
+            {
+                let [_, participant] = refs.as_slice() else {
+                    return self.refuse_rpc(replication::Error::Shape, body);
+                };
+                if method != 0
+                    || !players.owns_participant(HOST_SELECTOR as u8, self.persona, *participant)
+                {
+                    return self.refuse_rpc(replication::Error::Shape, body);
+                }
+
+                if vista.is_none()
+                    && self.world_volumes.member(*participant, view.volume)
+                    && activity_inside.get(&(*participant, view.volume)) == Some(&true)
+                    && !self.spot_collected(&view.id)
+                {
+                    let (playing, created) = match vista::start(
+                        &mut players,
+                        view,
+                        index,
+                        *participant,
+                        self.world_ms,
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => return self.refuse_rpc(e, body),
+                    };
+                    let Some((scene, selector)) = players
+                        .objects()
+                        .scene_endpoint(view.launcher.scene_key, view.launcher.serializer)
+                    else {
+                        return self.refuse_rpc(replication::Error::UnknownObject, body);
+                    };
+                    let launch = match crate::event_logic::call(
+                        players.objects(),
+                        scene,
+                        selector,
+                        4,
+                        Some(playing.mode),
+                        nfs_world::game_mode::Arguments::None,
+                    ) {
+                        Ok(c) => c,
+                        Err(e) => return self.refuse_rpc(e, body),
+                    };
+                    responses.push(nfs_world::participants::HostRpc::GameMode(launch));
+                    tracing::info!(spot=%view.id,participant,mode=playing.mode,camera=playing.camera,"vista playback started");
+                    records.extend(created);
+                    vista = Some(playing);
+                }
+                continue;
             }
             match self.activity_crossing(
                 &players,
@@ -3443,6 +3548,7 @@ impl Listener for PlayerListener {
         self.tutorials = tutorial_sessions;
         self.licence_reported = licence_reported;
         self.held_alive = held_alive;
+        self.vista = vista;
         self.activity_inside = activity_inside;
         self.intro_modes = intro_modes;
         self.intro_movies = intro_movies;

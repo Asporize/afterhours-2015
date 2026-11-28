@@ -5,6 +5,9 @@ use super::*;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::net) enum Action {
+    Vista {
+        key: u32,
+    },
     Complete {
         objective: u64,
     },
@@ -79,6 +82,20 @@ impl Profile {
                     .story_policy(request.progression.settings);
                 let mut reward = None;
                 let snapshot = match request.action {
+                    Action::Vista { key } => {
+                        nfs_services::collectibles::complete(
+                            service.repository.as_ref(),
+                            account,
+                            &service.catalog,
+                            nfs_services::collectibles::Spot { key, part: None },
+                            now,
+                        )
+                        .map_err(Error::Inventory)?;
+                        service
+                            .repository
+                            .snapshot(account)
+                            .map_err(|e| Error::Inventory(e.into()))?
+                    }
                     Action::Choose {
                         objective,
                         definition,

@@ -558,6 +558,7 @@ mod tests {
                 .collect(),
             driving_order: vec![site(71), site(70), site(72)],
             collectibles: Vec::new(),
+            vista_views: Vec::new(),
             cop_patrols: BTreeSet::new(),
         }
     }
@@ -1247,6 +1248,85 @@ mod tests {
                 assert_eq!((refs, selector, actual), (vec![target], index, method));
             }
         }
+    }
+
+    #[test]
+    fn vista_spawns_the_bound_camera_and_stops_it_once_at_its_deadline() {
+        use nfs_content::events::{Binding, Field, Layout, vista::View};
+        use nfs_world::replication::entity::{Kind, creation::Asset};
+        let (mut listener, participant, _) = at_drive_boundary();
+        let layout = |type_id, kinds: Vec<(Kind, Option<Binding>)>| Layout {
+            blueprint: format!("fixture{type_id}"),
+            asset: Asset {
+                bundle: 77,
+                type_id,
+                local_index: 0,
+            },
+            catalog: vec![(1, 1), (2, 1)],
+            bus_count: 1,
+            sub_id: 1,
+            occurrence: 0,
+            fields: kinds
+                .into_iter()
+                .enumerate()
+                .map(|(object, (kind, binding))| Field {
+                    object,
+                    kind,
+                    binding,
+                    class: String::new(),
+                    asset: String::new(),
+                    mirrors: None,
+                })
+                .collect(),
+        };
+        let view = View {
+            id: "test".into(),
+            volume: site(70),
+            launcher: site(32),
+            accept: site(30),
+            mode: layout(
+                1,
+                vec![
+                    (Kind::GameModeRoot, None),
+                    (Kind::RpcReferences, None),
+                    (Kind::Rpc, None),
+                ],
+            ),
+            camera: layout(
+                2,
+                vec![
+                    (Kind::SequenceRoot, None),
+                    (
+                        Kind::RpcReference,
+                        Some(Binding::GameMode { serializer: 2 }),
+                    ),
+                ],
+            ),
+            managers: [(909, 1), (909, 2), (909, 3)],
+            sequence_manager: (909, 4),
+            state: 1,
+            duration_ms: 100,
+            finish_events: vec![(1, 2)],
+        };
+        let (mut active, records) =
+            crate::net::players::vista::start(&mut listener.players, &view, 0, participant, 200)
+                .unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!((active.mode, active.camera), (records[0].id, records[1].id));
+        let mut calls = vec![];
+        active
+            .stop_due(&view, &listener.players, 299, &mut calls)
+            .unwrap();
+        assert!(calls.is_empty());
+        active
+            .stop_due(&view, &listener.players, 300, &mut calls)
+            .unwrap();
+        active
+            .stop_due(&view, &listener.players, 301, &mut calls)
+            .unwrap();
+        assert!(
+            matches!(calls.as_slice(),[HostRpc::Event(f), HostRpc::SequenceStop(s)] if f.target.ghost==active.camera && s.sequence==active.camera)
+        );
     }
 
     #[test]

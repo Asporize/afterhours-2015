@@ -625,17 +625,19 @@ focus points; it does not establish live driving acceptance.
 ### Collectible spot and parts inbox checks
 
 The server resolves donut spots, vistas and donor cars from the installation.
-On a Vista volume crossing it logs the roster ID and stages the placed
-prefab's prompt notification on entry and exit. To check this in the game,
-approach an uncollected vista in free roam, stop, use the displayed action,
-and inspect My NFS > Collectibles. Check again after restarting the game and
-server. Persisting a completion from this interaction still requires the
-game-mode result.
+Each vista uses its placed interaction, launcher and camera bindings. Accepting
+the prompt inside the assigned volume starts the participant's view. At the
+end of the authored delay the server sends the camera exit events and stops
+the sequence. The client's completion acknowledgement queues the account
+transaction. The server publishes collected markers from the saved profile.
 
-The Windows game check at Ventura Downtown (`Vista_006`) showed the prompt
-on arrival and again after leaving and returning. Using it dismissed the
-prompt. The local participant event reached the server, the view did not
-start, and the account still had zero collectible rows.
+To check in game, stop at Ventura Downtown, accept the prompt and wait for
+control to return. Check My NFS > Collectibles before and after restarting
+with the same profile. Repeat at another uncollected vista. In the Windows game check, Ventura Bay Downtown
+(`Vista_006`) appeared with a check mark in the Vista Spots collection. The
+client acknowledged the six-second sequence and a separate read of the
+profile database found the collected row. The menu after a full restart
+and playback at the other vistas still need live confirmation.
 
 For a separate menu or inbox check on a stopped test profile, run
 `nfs-server collectibles <game-dir> <data-dir> <local-account-hex> <installed-spot-id>`.

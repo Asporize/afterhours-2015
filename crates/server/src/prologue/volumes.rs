@@ -73,6 +73,7 @@ pub struct WorldVolumes {
     pub event_order: Vec<EventVolume>,
     /// Driving subscriptions in activation-family and scene declaration order.
     pub driving_order: Vec<Endpoint>,
+    pub vista_views: Vec<nfs_content::events::vista::View>,
     /// Collectible placements in volume endpoint order.
     #[serde(default)]
     pub collectibles: Vec<nfs_content::collectibles::Placement>,
@@ -109,6 +110,13 @@ impl WorldVolumes {
         let mut volumes = Self::classify(&roster, &bindings)?;
         if !collectible_scenes.is_empty() {
             volumes.collectibles = index.collectible_placements(&collectible_scenes)?;
+        }
+        for spot in volumes
+            .collectibles
+            .iter()
+            .filter(|s| s.vista_prompt.is_some())
+        {
+            volumes.vista_views.push(index.vista_view(spot)?);
         }
         Ok(volumes)
     }

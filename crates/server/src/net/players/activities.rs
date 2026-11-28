@@ -25,6 +25,15 @@ const MAX_INSIDE: usize = 4096;
 pub(super) type Inside = BTreeMap<(u16, Site), bool>;
 
 impl PlayerListener {
+    pub(super) fn spot_collected(&self, id: &str) -> bool {
+        let key = nfs_services::persistent::key;
+        self.persistent
+            .as_ref()
+            .and_then(|state| state.tables().get(&key("CollectiblesTable")))
+            .and_then(|table| table.rows.get(&u64::from(key(&id.to_ascii_lowercase()))))
+            .and_then(|row| row.get(&key("Collected")))
+            == Some(&nfs_storage::tables::Value::Int(1))
+    }
     /// A client patrol request on an installed `CopSpawnPatrolEntityData`:
     /// consumed with no answer.
     pub(super) fn cop_patrol_request(
@@ -66,7 +75,10 @@ impl PlayerListener {
 
     /// The installed scene serializer of a client call on `[scene, ...]`,
     /// with its references and method.
-    fn client_site(players: &Players, body: BitSpan<'_>) -> Option<(Site, Vec<u16>, u32)> {
+    pub(super) fn client_site(
+        players: &Players,
+        body: BitSpan<'_>,
+    ) -> Option<(Site, Vec<u16>, u32)> {
         let envelope = Envelope::decode(
             body,
             Limits {
@@ -160,18 +172,7 @@ impl PlayerListener {
             let spot = &spots[i];
             tracing::info!(participant, spot=%spot.id, inside=crossing.inside, "collectible volume crossing");
             if let Some(prompt) = spot.vista_prompt {
-                let key = nfs_services::persistent::key;
-                let collected = self
-                    .persistent
-                    .as_ref()
-                    .and_then(|state| state.tables().get(&key("CollectiblesTable")))
-                    .and_then(|table| {
-                        table
-                            .rows
-                            .get(&u64::from(key(&spot.id.to_ascii_lowercase())))
-                    })
-                    .and_then(|row| row.get(&key("Collected")))
-                    == Some(&nfs_storage::tables::Value::Int(1));
+                let collected = self.spot_collected(&spot.id);
                 if !collected && (crossing.inside || previous == Some(true)) {
                     let world = players.objects();
                     let (scene, selector) = world

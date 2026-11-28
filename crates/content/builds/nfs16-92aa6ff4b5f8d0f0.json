@@ -1183,6 +1183,7 @@
   },
   "participant_logic": {
     "classes": {
+      "HudExclusiveInputEntityData": null,
       "ServerRecommendationsManagerEntityData": null,
       "SpeedWallGameReporterEntityData": null,
       "DebugScoreSetterEntityData": null,

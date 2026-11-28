@@ -325,7 +325,7 @@ fn owned_filters<S: Source>(
     Ok(result)
 }
 
-fn unique<'a>(nodes: &'a [Node], class: &str) -> Result<&'a Site, Error> {
+pub(super) fn unique<'a>(nodes: &'a [Node], class: &str) -> Result<&'a Site, Error> {
     let mut found = nodes.iter().filter(|n| n.object.class == class);
     let site = &found
         .next()
