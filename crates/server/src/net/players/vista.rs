@@ -194,7 +194,7 @@ impl PlayerListener {
             .volumes
             .collectibles
             .iter()
-            .filter(|s| s.vista_prompt.is_some())
+            .filter(|s| s.prompt.is_some())
         {
             let Some((scene, selector)) =
                 world.scene_endpoint(spot.collected.scene_key, spot.collected.serializer)
@@ -221,7 +221,7 @@ impl PlayerListener {
             }
             self.pending_rpcs.push_back(notification);
             self.collected_markers.insert((scene, selector));
-            tracing::info!(spot=%spot.id,"committed vista marker published");
+            tracing::info!(spot=%spot.id,"committed collectible marker published");
         }
         Ok(())
     }

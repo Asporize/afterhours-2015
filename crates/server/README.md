@@ -639,6 +639,11 @@ client acknowledged the six-second sequence and a separate read of the
 profile database found the collected row. The menu after a full restart
 and playback at the other vistas still need live confirmation.
 
+At a donor car, entering its assigned volume enables the collection prompt.
+Accepting it queues the installed reward and the collection mark in one account
+transaction. To check this in game, collect a donor part, inspect the parts
+inbox in the garage, then revisit the donor after restarting the same profile.
+
 For a separate menu or inbox check on a stopped test profile, run
 `nfs-server collectibles <game-dir> <data-dir> <local-account-hex> <installed-spot-id>`.
 This operator action persists the completion and the installed donor reward

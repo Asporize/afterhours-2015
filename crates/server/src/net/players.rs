@@ -2041,7 +2041,9 @@ impl Listener for PlayerListener {
                     participant: done.participant,
                     player_index: player_index.into(),
                     progression,
-                    action: super::items::story::Action::Vista { key },
+                    action: super::items::story::Action::Collectible {
+                        spot: nfs_services::collectibles::Spot { key, part: None },
+                    },
                 });
                 let mut section = returning::empty_section();
                 section.deleted = vec![active.camera, active.mode];
@@ -2699,60 +2701,104 @@ impl Listener for PlayerListener {
             }
             if let Some(content) = self.prologue.as_ref()
                 && let Some((site, refs, method)) = Self::client_site(&players, body)
-                && let Some((index, view)) = content
+            {
+                let view = content
                     .volumes
                     .vista_views
                     .iter()
                     .enumerate()
-                    .find(|(_, v)| v.accept == site)
-            {
-                let [_, participant] = refs.as_slice() else {
-                    return self.refuse_rpc(replication::Error::Shape, body);
-                };
-                if method != 0
-                    || !players.owns_participant(HOST_SELECTOR as u8, self.persona, *participant)
-                {
-                    return self.refuse_rpc(replication::Error::Shape, body);
-                }
+                    .find(|(_, v)| v.accept == site);
+                let donor = content
+                    .volumes
+                    .collectibles
+                    .iter()
+                    .find_map(|s| s.donor.filter(|d| d.accept == site).map(|d| (s, d)));
+                if view.is_some() || donor.is_some() {
+                    let [_, participant] = refs.as_slice() else {
+                        return self.refuse_rpc(replication::Error::Shape, body);
+                    };
+                    if method != 0
+                        || !players.owns_participant(
+                            HOST_SELECTOR as u8,
+                            self.persona,
+                            *participant,
+                        )
+                    {
+                        return self.refuse_rpc(replication::Error::Shape, body);
+                    }
 
-                if vista.is_none()
-                    && self.world_volumes.member(*participant, view.volume)
-                    && activity_inside.get(&(*participant, view.volume)) == Some(&true)
-                    && !self.spot_collected(&view.id)
-                {
-                    let (playing, created) = match vista::start(
-                        &mut players,
-                        view,
-                        index,
-                        *participant,
-                        self.world_ms,
-                    ) {
-                        Ok(v) => v,
-                        Err(e) => return self.refuse_rpc(e, body),
-                    };
-                    let Some((scene, selector)) = players
-                        .objects()
-                        .scene_endpoint(view.launcher.scene_key, view.launcher.serializer)
-                    else {
-                        return self.refuse_rpc(replication::Error::UnknownObject, body);
-                    };
-                    let launch = match crate::event_logic::call(
-                        players.objects(),
-                        scene,
-                        selector,
-                        4,
-                        Some(playing.mode),
-                        nfs_world::game_mode::Arguments::None,
-                    ) {
-                        Ok(c) => c,
-                        Err(e) => return self.refuse_rpc(e, body),
-                    };
-                    responses.push(nfs_world::participants::HostRpc::GameMode(launch));
-                    tracing::info!(spot=%view.id,participant,mode=playing.mode,camera=playing.camera,"vista playback started");
-                    records.extend(created);
-                    vista = Some(playing);
+                    if let Some((placement, donor)) = donor {
+                        if self.world_volumes.member(*participant, placement.volume)
+                            && activity_inside.get(&(*participant, placement.volume)) == Some(&true)
+                            && !self.spot_collected(&placement.id)
+                        {
+                            let Some(player_index) = players.runtime_index(
+                                HOST_SELECTOR as u8,
+                                self.persona,
+                                *participant,
+                            ) else {
+                                return self.refuse_rpc(replication::Error::UnknownObject, body);
+                            };
+                            let Some(progression) = self.progression.clone() else {
+                                return self.refuse_rpc(replication::Error::Unsupported, body);
+                            };
+                            if story_pending.len() >= MAX_PENDING {
+                                return self.refuse_rpc(replication::Error::Bound, body);
+                            }
+                            let spot = nfs_services::collectibles::Spot {
+                                key: nfs_services::persistent::key(
+                                    &placement.id.to_ascii_lowercase(),
+                                ),
+                                part: Some(donor.part),
+                            };
+                            story_pending.push_back(super::items::story::Request {
+                                participant: *participant,
+                                player_index: player_index.into(),
+                                progression,
+                                action: super::items::story::Action::Collectible { spot },
+                            });
+                            tracing::info!(spot=%placement.id, participant, "donor collection requested");
+                        }
+                    } else if let Some((index, view)) = view
+                        && vista.is_none()
+                        && self.world_volumes.member(*participant, view.volume)
+                        && activity_inside.get(&(*participant, view.volume)) == Some(&true)
+                        && !self.spot_collected(&view.id)
+                    {
+                        let (playing, created) = match vista::start(
+                            &mut players,
+                            view,
+                            index,
+                            *participant,
+                            self.world_ms,
+                        ) {
+                            Ok(v) => v,
+                            Err(e) => return self.refuse_rpc(e, body),
+                        };
+                        let Some((scene, selector)) = players
+                            .objects()
+                            .scene_endpoint(view.launcher.scene_key, view.launcher.serializer)
+                        else {
+                            return self.refuse_rpc(replication::Error::UnknownObject, body);
+                        };
+                        let launch = match crate::event_logic::call(
+                            players.objects(),
+                            scene,
+                            selector,
+                            4,
+                            Some(playing.mode),
+                            nfs_world::game_mode::Arguments::None,
+                        ) {
+                            Ok(c) => c,
+                            Err(e) => return self.refuse_rpc(e, body),
+                        };
+                        responses.push(nfs_world::participants::HostRpc::GameMode(launch));
+                        tracing::info!(spot=%view.id,participant,mode=playing.mode,camera=playing.camera,"vista playback started");
+                        records.extend(created);
+                        vista = Some(playing);
+                    }
+                    continue;
                 }
-                continue;
             }
             match self.activity_crossing(
                 &players,

@@ -5,8 +5,8 @@ use super::*;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::net) enum Action {
-    Vista {
-        key: u32,
+    Collectible {
+        spot: nfs_services::collectibles::Spot,
     },
     Complete {
         objective: u64,
@@ -82,12 +82,12 @@ impl Profile {
                     .story_policy(request.progression.settings);
                 let mut reward = None;
                 let snapshot = match request.action {
-                    Action::Vista { key } => {
+                    Action::Collectible { spot } => {
                         nfs_services::collectibles::complete(
                             service.repository.as_ref(),
                             account,
                             &service.catalog,
-                            nfs_services::collectibles::Spot { key, part: None },
+                            spot,
                             now,
                         )
                         .map_err(Error::Inventory)?;

@@ -1212,7 +1212,8 @@ mod tests {
             .push(nfs_content::collectibles::Placement {
                 id: "Vista_Test".into(),
                 volume,
-                vista_prompt: Some(prompt),
+                prompt: Some(prompt),
+                donor: None,
                 launcher: site(32),
                 collected: site(33),
             });
@@ -1329,20 +1330,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cop_patrol_requests_are_consumed_without_an_answer() {
-        use super::super::tests::send;
-        let (mut listener, participant, _) = at_drive_boundary();
-        Arc::make_mut(listener.prologue.as_mut().unwrap())
-            .volumes
-            .cop_patrols
-            .insert(site(80));
-        let (scene, selector) = listener.players.objects().scene_endpoint(909, 80).unwrap();
+    fn participant_event(
+        scene: u16,
+        selector: u16,
+        participant: u16,
+        trailing: u64,
+    ) -> nfs_world::bits::BitWriter {
         let mut payload = nfs_world::bits::BitWriter::new();
         payload
             .put(selector.into(), 9)
             .put(0, 32)
-            .put(0b1010101, 7)
+            .put(trailing, 7)
             .align();
         let mut body = nfs_world::bits::BitWriter::new();
         body.put(0, 32)
@@ -1352,6 +1350,77 @@ mod tests {
             .put(participant.into(), 13)
             .put(payload.bytes().len() as u64, 9)
             .put_span(payload.span());
+        body
+    }
+
+    #[test]
+    fn donor_accept_requires_crossing_its_own_volume_and_queues_its_installed_part() {
+        use super::super::tests::send;
+        let (mut listener, participant, _) = at_drive_boundary();
+        listener.advance_prologue().unwrap();
+        while !listener.pending_entries.is_empty() {
+            listener.entry_sent();
+        }
+        listener.progression = Some(Arc::new(
+            crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap(),
+        ));
+        let part = [42; 16];
+        let volume = site(70);
+        let accept = site(30);
+        Arc::make_mut(listener.prologue.as_mut().unwrap())
+            .volumes
+            .collectibles
+            .push(nfs_content::collectibles::Placement {
+                id: "Donor_Test".into(),
+                volume,
+                prompt: Some(site(31)),
+                donor: Some(nfs_content::collectibles::Donor { accept, part }),
+                launcher: site(32),
+                collected: site(33),
+            });
+        let (scene, selector) = listener
+            .players
+            .objects()
+            .scene_endpoint(accept.scene_key, accept.serializer)
+            .unwrap();
+        let press = participant_event(scene, selector, participant, 0);
+        assert!(send(&mut listener, 1, 47, press.span()));
+        assert!(listener.story_pending.is_empty());
+        let (scene, selector) = listener
+            .players
+            .objects()
+            .scene_endpoint(volume.scene_key, volume.serializer)
+            .unwrap();
+        assert!(send(
+            &mut listener,
+            2,
+            47,
+            crossing(scene, selector, participant, 2, 0).span()
+        ));
+        assert!(listener.story_pending.is_empty());
+        assert!(send(&mut listener, 3, 47, press.span()));
+        assert_eq!(listener.story_pending.len(), 1);
+        assert_eq!(
+            listener.story_pending[0].action,
+            crate::net::items::story::Action::Collectible {
+                spot: nfs_services::collectibles::Spot {
+                    key: nfs_services::persistent::key("donor_test"),
+                    part: Some(part),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn cop_patrol_requests_are_consumed_without_an_answer() {
+        use super::super::tests::send;
+        let (mut listener, participant, _) = at_drive_boundary();
+        Arc::make_mut(listener.prologue.as_mut().unwrap())
+            .volumes
+            .cop_patrols
+            .insert(site(80));
+        let (scene, selector) = listener.players.objects().scene_endpoint(909, 80).unwrap();
+        let body = participant_event(scene, selector, participant, 0b1010101);
         let unsupported = listener.unsupported_rpcs;
         let rpcs = listener.pending_rpcs.len();
         assert!(send(&mut listener, 1, 47, body.span()));

@@ -114,7 +114,7 @@ impl WorldVolumes {
         for spot in volumes
             .collectibles
             .iter()
-            .filter(|s| s.vista_prompt.is_some())
+            .filter(|s| s.prompt.is_some() && s.donor.is_none())
         {
             volumes.vista_views.push(index.vista_view(spot)?);
         }

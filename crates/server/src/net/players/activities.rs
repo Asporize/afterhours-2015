@@ -171,7 +171,7 @@ impl PlayerListener {
         {
             let spot = &spots[i];
             tracing::info!(participant, spot=%spot.id, inside=crossing.inside, "collectible volume crossing");
-            if let Some(prompt) = spot.vista_prompt {
+            if let Some(prompt) = spot.prompt {
                 let collected = self.spot_collected(&spot.id);
                 if !collected && (crossing.inside || previous == Some(true)) {
                     let world = players.objects();
@@ -188,7 +188,7 @@ impl PlayerListener {
                             nfs_world::game_mode::Arguments::None,
                         )?,
                     ));
-                    tracing::info!(participant, spot=%spot.id, enabled=crossing.inside, "vista prompt notification staged");
+                    tracing::info!(participant, spot=%spot.id, enabled=crossing.inside, "collectible prompt notification staged");
                 }
             }
         }

@@ -71,10 +71,17 @@ impl AssetIndex {
 pub struct Placement {
     pub id: String,
     pub volume: crate::events::discovery::Endpoint,
-    /// Set membership controlling the Vista interaction prompt.
-    pub vista_prompt: Option<crate::events::discovery::Endpoint>,
+    pub donor: Option<Donor>,
+    /// Set membership controlling the local interaction prompt.
+    pub prompt: Option<crate::events::discovery::Endpoint>,
     pub collected: crate::events::discovery::Endpoint,
     pub launcher: crate::events::discovery::Endpoint,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Donor {
+    pub accept: crate::events::discovery::Endpoint,
+    pub part: [u8; 16],
 }
 
 impl AssetIndex {
@@ -153,14 +160,26 @@ impl AssetIndex {
                         serializer,
                     })
                 };
-                let vista_prompt = if node.site.key.0 == "gameplay/collectibles/vistaprefab" {
-                    Some(endpoint("SetClientNotificationEntityData")?)
+                let donor = if node.site.key.0 == "gameplay/collectibles/donorcarprefab" {
+                    Some(Donor {
+                        accept: endpoint("LocalParticipantEventEntityData")?,
+                        part: roster[&id]
+                            .part
+                            .ok_or_else(|| bad("missing donor reward"))?,
+                    })
                 } else {
                     None
                 };
+                let prompt =
+                    if donor.is_some() || node.site.key.0 == "gameplay/collectibles/vistaprefab" {
+                        Some(endpoint("SetClientNotificationEntityData")?)
+                    } else {
+                        None
+                    };
                 placements.push(Placement {
                     id,
-                    vista_prompt,
+                    prompt,
+                    donor,
                     volume: endpoint("VolumeParticipantSetFilterEntityData")?,
                     collected: endpoint("BoolPropertyClientNotificationEntityData")?,
                     launcher: endpoint("SimpleGameModeLauncherEntityData")?,
