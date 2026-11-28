@@ -52,7 +52,7 @@ pub(crate) fn linked(meta: &std::fs::Metadata) -> bool {
     }
 }
 
-fn validate_paths(root: &Path, game: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn validate_paths(root: &Path, game: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if root.parent().is_none() {
         return Err("choose a dedicated data directory".into());
     }

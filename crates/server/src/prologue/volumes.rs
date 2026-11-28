@@ -129,11 +129,12 @@ impl WorldVolumes {
                 nfs_services::collectibles::Spot,
             ),
         >,
-        messages: &nfs_content::messages::Catalog,
+        installed: &[nfs_content::collectibles::Placement],
     ) -> Result<(), nfs_content::Error> {
         use nfs_content::collectibles::Kind;
         let bad = || nfs_content::Error::Cache("prepared collectible invariants");
-        if self.collectibles.len() != roster.len()
+        if self.collectibles != installed
+            || self.collectibles.len() != roster.len()
             || self.vista_views.len() > roster.len()
             || !self
                 .collectibles
@@ -150,17 +151,13 @@ impl WorldVolumes {
             if !ids.insert(&spot.id)
                 || !self.spots.contains(&spot.volume)
                 || spot.prompt.is_some() != (kind != Kind::Donut)
+                || spot.bounds.is_some() != spot.prompt.is_some()
+                || spot.bounds.is_some_and(|bounds| !bounds.valid())
             {
                 return Err(bad());
             }
             let accept = match (kind, spot.donor) {
-                (Kind::Donor, Some(donor))
-                    if Some(donor.part) == metadata.part
-                        && donor.bounds.valid()
-                        && messages
-                            .by_hash(donor.message_hash)
-                            .is_some_and(|m| m.persisted) =>
-                {
+                (Kind::Donor, Some(donor)) if Some(donor.part) == metadata.part => {
                     Some(donor.accept)
                 }
                 (Kind::Vista, None) => {

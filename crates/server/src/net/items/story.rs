@@ -41,6 +41,14 @@ pub(in crate::net) struct Request {
     pub progression: Arc<crate::progression::Content>,
     pub action: Action,
 }
+impl Request {
+    pub(in crate::net) fn collectible_key(&self) -> Option<u32> {
+        match self.action {
+            Action::Collectible { spot, .. } => Some(spot.key),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone)]
 pub(in crate::net) struct Committed {
     pub loaded: Arc<crate::persistent::Loaded>,

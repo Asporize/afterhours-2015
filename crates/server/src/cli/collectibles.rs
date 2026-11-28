@@ -37,8 +37,12 @@ fn run(
     spot: &OsString,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let account = super::account(account.to_str().ok_or("invalid account")?)?;
+    let data = std::path::absolute(data)?;
     let directory = data.join("artifacts/account");
-    let repository = SqliteRepository::open_owned_directory(&directory)?;
+    let cache = data.join("artifacts/content");
+    crate::local_setup::validate_paths(&directory, game)?;
+    crate::local_setup::validate_paths(&cache, game)?;
+    let repository = SqliteRepository::open_existing_directory(&directory)?;
     if !repository.path(account).is_file() {
         return Err("existing local account required".into());
     }
@@ -48,7 +52,7 @@ fn run(
     let spot = roster
         .get(spot.to_str().ok_or("invalid spot")?)
         .ok_or("unknown collectible spot")?;
-    let prepared = nfs_content::prepare(game, &data.join("artifacts/content"), &options)?;
+    let prepared = nfs_content::prepare(game, &cache, &options)?;
     let content = ItemContent::load(&prepared.path(Kind::ItemContent))?;
     let catalog = content.inventory().ok_or("missing inventory catalog")?;
     let _lease = repository.writer_lease(account)?;
@@ -60,4 +64,28 @@ fn run(
         *spot,
         Timestamp(now.as_millis().try_into()?),
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_installation_and_missing_account_without_writing() {
+        let root = std::env::temp_dir().join(format!(
+            "afterhours-collectibles-cli-{}",
+            std::process::id()
+        ));
+        let game = root.join("Game");
+        let data = root.join("data");
+        std::fs::create_dir_all(&game).unwrap();
+        let account = OsString::from("00000000000000000000000000000001");
+        let spot = OsString::from("fixture");
+        let error = run(&game, &game, &account, &spot).unwrap_err();
+        assert!(error.to_string().contains("outside the installation"));
+        assert!(!game.join("artifacts").exists());
+        assert!(run(&game, &data, &account, &spot).is_err());
+        assert!(!data.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

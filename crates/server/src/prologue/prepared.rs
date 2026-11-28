@@ -243,7 +243,9 @@ impl Content {
             );
         };
         let roster = index.collectible_roster()?;
-        let messages = index.message_catalog()?;
+        let level = nfs_content::Options::default().identity.scenes.level;
+        let startup = index.startup_entries(&level)?;
+        let installation = std::cell::RefCell::new(index.fork());
         cache.prepare(
             "complete-prologue",
             &serde_json::to_vec(&parent)
@@ -252,7 +254,26 @@ impl Content {
                 tracing::info!(bytes = bytes.len(), "validating complete prologue cache");
                 let snapshot: Snapshot = serde_json::from_slice(bytes)
                     .map_err(|e| ContentError::Content(format!("prepared prologue decode: {e}")))?;
-                snapshot.volumes.validate_collectibles(&roster, &messages)?;
+                let placements = &snapshot.volumes.collectibles;
+                if placements.len() != roster.len() {
+                    return Err(ContentError::Cache("prepared collectible count"));
+                }
+                // Use cached scene keys only to narrow the search. The installation
+                // reader requires every roster ID exactly once and resolves each
+                // donor's sender and each interaction volume from its placed graph.
+                let keys: BTreeSet<_> = placements.iter().map(|p| p.volume.scene_key).collect();
+                let scenes = startup
+                    .iter()
+                    .filter(|e| {
+                        e.kind == nfs_content::world::StartupKind::SubLevel
+                            && keys.contains(&nfs_content::assets::scene_key(&e.name))
+                    })
+                    .map(|e| e.name.clone())
+                    .collect();
+                let installed = installation.borrow_mut().collectible_placements(&scenes)?;
+                snapshot
+                    .volumes
+                    .validate_collectibles(&roster, &installed)?;
                 snapshot.finish(items, vehicles, ai_items)
             },
             || {

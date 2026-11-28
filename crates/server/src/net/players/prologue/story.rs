@@ -115,7 +115,9 @@ impl PlayerListener {
         if !self.pending_entries.is_empty() || !self.pending.is_empty() {
             return None;
         }
-        self.story_pending.pop_front()
+        let request = self.story_pending.pop_front()?;
+        self.collectible_in_flight = request.collectible_key();
+        Some(request)
     }
     pub(in crate::net) fn story_committed(
         &mut self,
@@ -424,6 +426,7 @@ impl PlayerListener {
         self.inventory = inventory;
         self.persistent = Some(committed.loaded);
         self.story_pending.extend(licensed);
+        self.collectible_in_flight = None;
         Ok(())
     }
 }

@@ -16,7 +16,7 @@ use super::*;
 use nfs_content::events::discovery::Endpoint as Site;
 use nfs_protocol::world::{
     BitSpan,
-    rpc::{Envelope, Limits, RouteProfile},
+    rpc::{Envelope, Limits, Route, RouteProfile},
 };
 
 /// Bound on tracked (participant, volume) crossings.
@@ -26,7 +26,7 @@ pub(super) type Inside = BTreeMap<(u16, Site), bool>;
 
 impl PlayerListener {
     /// Use the staged world so an accepted movement update in the same frame counts.
-    pub(super) fn at_donor(
+    pub(super) fn at_collectible(
         players: &Players,
         cars: &BTreeMap<u16, (u16, bool)>,
         persona: u64,
@@ -66,7 +66,7 @@ impl PlayerListener {
         let Some(content) = self.prologue.as_deref() else {
             return Ok(false);
         };
-        let Some((site, envelope, method)) = Self::client_site(players, body) else {
+        let Some((site, envelope, route)) = Self::client_site(players, body) else {
             return Ok(false);
         };
         if !content.volumes.cop_patrols.contains(&site) {
@@ -74,8 +74,9 @@ impl PlayerListener {
         }
         // Nothing answers a patrol request, so an unexpected one is only
         // logged: refusing the frame would drop the client's other input.
+        let method = route.method_index();
         let expected = method == 0
-            && matches!(envelope.as_slice(), &[_, player]
+            && matches!(envelope.references(), &[_, player]
                 if players.owns(HOST_SELECTOR as u8, self.persona, player));
         if expected {
             tracing::debug!(
@@ -88,7 +89,7 @@ impl PlayerListener {
                 scene_key = site.scene_key,
                 serializer = site.serializer,
                 method,
-                references = ?envelope,
+                references = ?envelope.references(),
                 "unexpected cop patrol call; dropped"
             );
         }
@@ -97,10 +98,10 @@ impl PlayerListener {
 
     /// The installed scene serializer of a client call on `[scene, ...]`,
     /// with its references and method.
-    pub(super) fn client_site(
+    pub(super) fn client_site<'a>(
         players: &Players,
-        body: BitSpan<'_>,
-    ) -> Option<(Site, Vec<u16>, u32)> {
+        body: BitSpan<'a>,
+    ) -> Option<(Site, Envelope<'a>, Route<'a>)> {
         let envelope = Envelope::decode(
             body,
             Limits {
@@ -125,8 +126,8 @@ impl PlayerListener {
                 scene_key: prefix.content_key,
                 serializer,
             },
-            envelope.references().to_vec(),
-            route.method_index(),
+            envelope,
+            route,
         ))
     }
 
@@ -134,8 +135,8 @@ impl PlayerListener {
     /// assigns.
     fn activity_site(&self, players: &Players, body: BitSpan<'_>) -> Option<Site> {
         let content = self.prologue.as_deref()?;
-        let (site, references, _) = Self::client_site(players, body)?;
-        if references.len() != 2 {
+        let (site, envelope, _) = Self::client_site(players, body)?;
+        if envelope.references().len() != 2 {
             return None;
         }
         let volumes = &content.volumes;

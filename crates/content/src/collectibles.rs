@@ -88,6 +88,8 @@ pub struct Placement {
     pub id: String,
     pub volume: crate::events::discovery::Endpoint,
     pub donor: Option<Donor>,
+    /// Installed interaction volume for spots with a prompt.
+    pub bounds: Option<Bounds>,
     /// Set membership controlling the local interaction prompt.
     pub prompt: Option<crate::events::discovery::Endpoint>,
     pub collected: crate::events::discovery::Endpoint,
@@ -99,10 +101,9 @@ pub struct Donor {
     pub accept: crate::events::discovery::Endpoint,
     pub part: [u8; 16],
     pub message_hash: u32,
-    pub bounds: Bounds,
 }
 
-/// The authored oriented box of a donor's participant filter, in world space.
+/// The authored oriented box of a participant filter, in world space.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bounds {
     pub center: [f32; 3],
@@ -119,14 +120,14 @@ impl Bounds {
         // Follow the filter's volume link through the placed prefab interface.
         let shapes = graph.links(filter, 231_753_450)?;
         let [shape] = shapes.as_slice() else {
-            return Err(bad("donor volume link"));
+            return Err(bad("collectible volume link"));
         };
         let object = graph.object(&shape.site)?;
         let half = object
             .fields
             .get("HalfExtents")
             .filter(|_| object.class == "OBBData")
-            .ok_or_else(|| bad("donor volume shape"))?;
+            .ok_or_else(|| bad("collectible volume shape"))?;
         let transform = crate::events::spatial::location(graph, &shape.site)?;
         let bounds = Bounds {
             center: transform.position,
@@ -134,7 +135,7 @@ impl Bounds {
             half_extents: crate::events::spatial::vector(half)?,
         };
         if !bounds.valid() {
-            return Err(bad("donor volume bounds"));
+            return Err(bad("collectible volume bounds"));
         }
         Ok(bounds)
     }
@@ -228,7 +229,7 @@ impl AssetIndex {
                 }
                 // The placed key and its sender live in the same world part.
                 // Donor and message asset ordinals do not have the same ordering.
-                let donor_data = if node.site.key.0 == "gameplay/collectibles/donorcarprefab" {
+                let message_hash = if node.site.key.0 == "gameplay/collectibles/donorcarprefab" {
                     let objects = graph.source.objects(&input.site.key.0)?;
                     let mut senders = objects
                         .iter()
@@ -249,17 +250,21 @@ impl AssetIndex {
                     let mut site = input.site.clone();
                     site.key.1 = object;
                     let (partition, index) = graph.target_field(&site, "MessageAsset")?;
-                    Some((
+                    Some(
                         messages
                             .get(&partition, index)
                             .filter(|m| m.persisted)
                             .ok_or_else(|| bad("unregistered donor message"))?
                             .hash,
-                        Bounds::read(&mut graph, &node.site)?,
-                    ))
+                    )
                 } else {
                     None
                 };
+                let interactive = message_hash.is_some()
+                    || node.site.key.0 == "gameplay/collectibles/vistaprefab";
+                let bounds = interactive
+                    .then(|| Bounds::read(&mut graph, &node.site))
+                    .transpose()?;
                 let mut endpoint = |class: &str| {
                     let mut matches = nodes.iter().filter(|n| {
                         n.object.class == class
@@ -279,10 +284,9 @@ impl AssetIndex {
                         serializer,
                     })
                 };
-                let donor = if let Some((message_hash, bounds)) = donor_data {
+                let donor = if let Some(message_hash) = message_hash {
                     Some(Donor {
                         message_hash,
-                        bounds,
                         accept: endpoint("LocalParticipantEventEntityData")?,
                         part: roster[&id]
                             .part
@@ -291,16 +295,16 @@ impl AssetIndex {
                 } else {
                     None
                 };
-                let prompt =
-                    if donor.is_some() || node.site.key.0 == "gameplay/collectibles/vistaprefab" {
-                        Some(endpoint("SetClientNotificationEntityData")?)
-                    } else {
-                        None
-                    };
+                let prompt = if interactive {
+                    Some(endpoint("SetClientNotificationEntityData")?)
+                } else {
+                    None
+                };
                 placements.push(Placement {
                     id,
                     prompt,
                     donor,
+                    bounds,
                     volume: endpoint("VolumeParticipantSetFilterEntityData")?,
                     collected: endpoint("BoolPropertyClientNotificationEntityData")?,
                     launcher: endpoint("SimpleGameModeLauncherEntityData")?,

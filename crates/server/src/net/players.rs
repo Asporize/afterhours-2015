@@ -111,6 +111,7 @@ pub(super) struct PlayerListener {
     selection: crate::sequence_content::authored::Instances,
     selection_execution: BTreeMap<u16, prologue::selection::State>,
     story_pending: VecDeque<super::items::story::Request>,
+    collectible_in_flight: Option<u32>,
     intro_composites: prologue::finale::Composites,
     intro_modes: prologue::Modes,
     intro_movies: prologue::movies::Movies,
@@ -986,6 +987,7 @@ impl PlayerListener {
             selection: crate::sequence_content::authored::Instances::default(),
             selection_execution: BTreeMap::new(),
             story_pending: VecDeque::new(),
+            collectible_in_flight: None,
             intro_composites: BTreeMap::new(),
             intro_modes: BTreeMap::new(),
             intro_movies: BTreeMap::new(),
@@ -2706,7 +2708,7 @@ impl Listener for PlayerListener {
                 }
             }
             if let Some(content) = self.prologue.as_ref()
-                && let Some((site, refs, method)) = Self::client_site(&players, body)
+                && let Some((site, envelope, route)) = Self::client_site(&players, body)
             {
                 let view = content
                     .volumes
@@ -2714,16 +2716,19 @@ impl Listener for PlayerListener {
                     .iter()
                     .enumerate()
                     .find(|(_, v)| v.accept == site);
-                let donor = content
-                    .volumes
-                    .collectibles
-                    .iter()
-                    .find_map(|s| s.donor.filter(|d| d.accept == site).map(|d| (s, d)));
-                if view.is_some() || donor.is_some() {
-                    let [_, participant] = refs.as_slice() else {
+                let placement = content.volumes.collectibles.iter().find(|spot| {
+                    spot.donor.is_some_and(|donor| donor.accept == site)
+                        || view.is_some_and(|(_, view)| view.volume == spot.volume)
+                });
+                if let Some(placement) = placement {
+                    let [_, participant] = envelope.references() else {
                         return self.refuse_rpc(replication::Error::Shape, body);
                     };
-                    if method != 0
+                    // A no-argument client call ends with seven byte-alignment bits.
+                    if route.method_index() != 0
+                        || route.arguments().len() != 7
+                        || envelope.words() != [0, 0]
+                        || !envelope.remaining().is_empty()
                         || !players.owns_participant(
                             HOST_SELECTOR as u8,
                             self.persona,
@@ -2733,53 +2738,54 @@ impl Listener for PlayerListener {
                         return self.refuse_rpc(replication::Error::Shape, body);
                     }
 
-                    if let Some((placement, donor)) = donor {
-                        if self.world_volumes.member(*participant, placement.volume)
-                            && activity_inside.get(&(*participant, placement.volume)) == Some(&true)
-                            && !self.spot_collected(&placement.id)
-                            && Self::at_donor(
+                    let key = nfs_services::persistent::key(&placement.id.to_ascii_lowercase());
+                    if !self.world_volumes.member(*participant, placement.volume)
+                        || activity_inside.get(&(*participant, placement.volume)) != Some(&true)
+                        || self.spot_collected(&placement.id)
+                        || self.collectible_in_flight == Some(key)
+                        || story_pending
+                            .iter()
+                            .any(|request| request.collectible_key() == Some(key))
+                        || !placement.bounds.as_ref().is_some_and(|bounds| {
+                            Self::at_collectible(
                                 &players,
                                 &world_cars,
                                 self.persona,
                                 *participant,
-                                &donor.bounds,
+                                bounds,
                             )
-                        {
-                            let Some(player_index) = players.runtime_index(
-                                HOST_SELECTOR as u8,
-                                self.persona,
-                                *participant,
-                            ) else {
-                                return self.refuse_rpc(replication::Error::UnknownObject, body);
-                            };
-                            let Some(progression) = self.progression.clone() else {
-                                return self.refuse_rpc(replication::Error::Unsupported, body);
-                            };
-                            if story_pending.len() >= MAX_PENDING {
-                                return self.refuse_rpc(replication::Error::Bound, body);
-                            }
-                            let spot = nfs_services::collectibles::Spot {
-                                key: nfs_services::persistent::key(
-                                    &placement.id.to_ascii_lowercase(),
-                                ),
-                                part: Some(donor.part),
-                            };
-                            story_pending.push_back(super::items::story::Request {
-                                participant: *participant,
-                                player_index: player_index.into(),
-                                progression,
-                                action: super::items::story::Action::Collectible {
-                                    spot,
-                                    message: Some(donor.message_hash),
-                                },
-                            });
-                            tracing::info!(spot=%placement.id, participant, "donor collection requested");
+                        })
+                    {
+                        continue;
+                    }
+                    if let Some(donor) = placement.donor {
+                        let Some(player_index) =
+                            players.runtime_index(HOST_SELECTOR as u8, self.persona, *participant)
+                        else {
+                            return self.refuse_rpc(replication::Error::UnknownObject, body);
+                        };
+                        let Some(progression) = self.progression.clone() else {
+                            return self.refuse_rpc(replication::Error::Unsupported, body);
+                        };
+                        if story_pending.len() >= MAX_PENDING {
+                            return self.refuse_rpc(replication::Error::Bound, body);
                         }
+                        let spot = nfs_services::collectibles::Spot {
+                            key,
+                            part: Some(donor.part),
+                        };
+                        story_pending.push_back(super::items::story::Request {
+                            participant: *participant,
+                            player_index: player_index.into(),
+                            progression,
+                            action: super::items::story::Action::Collectible {
+                                spot,
+                                message: Some(donor.message_hash),
+                            },
+                        });
+                        tracing::info!(spot=%placement.id, participant, "donor collection requested");
                     } else if let Some((index, view)) = view
                         && vista.is_none()
-                        && self.world_volumes.member(*participant, view.volume)
-                        && activity_inside.get(&(*participant, view.volume)) == Some(&true)
-                        && !self.spot_collected(&view.id)
                     {
                         let (playing, created) = match vista::start(
                             &mut players,

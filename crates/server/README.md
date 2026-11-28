@@ -626,7 +626,8 @@ focus points; it does not establish live driving acceptance.
 
 The server resolves donut spots, vistas and donor cars from the installation.
 Each vista uses its placed interaction, launcher and camera bindings. Accepting
-the prompt inside the assigned volume starts the participant's view. At the
+the prompt starts the participant's view when their ready car's replicated
+position is inside the installed interaction volume. At the
 end of the authored delay the server sends the camera exit events and stops
 the sequence. The client's completion acknowledgement queues the account
 transaction. If the client does not acknowledge the stop within 15 seconds of
@@ -647,7 +648,8 @@ At a donor car, entering its assigned volume enables the collection prompt.
 At pickup the server checks the ready, participant-owned car's replicated
 position against the placed filter's oriented box. An accepted pickup queues
 the installed reward and the collection mark in one account
-transaction. To check this in game, collect a donor part, inspect the parts
+transaction. Repeat presses share the pending pickup until the server finishes
+saving it. To check this in game, collect a donor part, inspect the parts
 inbox in the garage, then revisit the donor after restarting the same profile.
 
 Each placed donor names its own phone message. The server stores it with the
@@ -660,3 +662,5 @@ This operator action persists the completion and the installed donor reward
 in a single account transaction. The result reports whether this invocation
 newly collected the spot. In the garage, Claim transfers the reward to the
 selected vehicle, and Sell uses the unclaimed item's stored sale price.
+The command requires an existing account directory and checks the account and
+content-cache paths before writing. Keep both outside the game installation.
