@@ -2623,8 +2623,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn donor_accept_requires_crossing_its_own_volume_and_queues_its_installed_part() {
+    #[tokio::test]
+    async fn donor_accept_requires_crossing_its_own_volume_and_queues_its_installed_part() {
         use super::super::tests::{fixture_scene_roles, send, send_all};
         use crate::progression::{Branch, entities::SceneEndpoint};
         let (mut listener, participant, _) = at_drive_boundary();
@@ -2724,7 +2724,17 @@ mod tests {
         let job = listener.take_story().unwrap();
         assert!(send(&mut listener, 7, 47, press.span()));
         assert!(listener.story_pending.is_empty());
-        listener.story_failed(&job);
+        // Storage failures still end the exchange. Capacity alone keeps this
+        // visit alive and re-arms the consumed button when the queue drains.
+        crate::net::items::tests::decline_full_donor(&mut listener, job).await;
+        listener.session_backlog = MAX_PENDING;
+        listener.advance_collectible_huds().unwrap();
+        assert!(prompt_methods(&mut listener).is_empty());
+        listener.session_backlog = 0;
+        listener.advance_collectible_huds().unwrap();
+        assert_eq!(prompt_methods(&mut listener), [0]);
+        listener.advance_collectible_huds().unwrap();
+        assert!(prompt_methods(&mut listener).is_empty());
         assert!(send(&mut listener, 8, 47, press.span()));
         assert_eq!(listener.story_pending.len(), 1);
         assert!(prompt_methods(&mut listener).is_empty());

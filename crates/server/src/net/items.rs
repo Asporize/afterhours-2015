@@ -160,6 +160,7 @@ impl std::fmt::Debug for Profile {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Error {
     Inventory(inventory::Error),
+    DonorInventoryFull,
     Worker,
     Deadline,
     Purchase(nfs_services::purchase::Error),
@@ -977,12 +978,24 @@ impl Exchanges {
                     true
                 }
                 Err(error) => {
+                    listener.story_failed(&request);
+                    if error == Error::DonorInventoryFull
+                        && let story::Action::Collectible { spot, .. } = &request.action
+                        && spot.part.is_some()
+                    {
+                        listener.retry_donor_prompt(request.participant, spot.key);
+                        info!(
+                            connection = self.connection,
+                            spot = spot.key,
+                            "donor pickup declined: inventory full"
+                        );
+                        return true;
+                    }
                     warn!(
                         connection = self.connection,
                         ?error,
                         "story persistence failed"
                     );
-                    listener.story_failed(&request);
                     false
                 }
             };

@@ -8,6 +8,30 @@ pub(in crate::net) fn item_bindings(jobs: &Exchanges) -> &nfs_world::items::Cata
     jobs.profile.as_ref().unwrap().bindings()
 }
 
+/// Deliver a declined donor job through the same callback as the world loop.
+pub(in crate::net) async fn decline_full_donor(
+    listener: &mut PlayerListener,
+    request: story::Request,
+) {
+    let mut other_session = PlayerListener::new(123);
+    for error in [
+        inventory::Error::Store(nfs_storage::Error::Storage),
+        inventory::Error::Wire(nfs_world::items::Error::Bound),
+    ] {
+        let mut exchanges = Exchanges::new(None, 1);
+        let request = request.clone();
+        exchanges
+            .story
+            .spawn(async move { (request, Err(Error::Inventory(error))) });
+        assert!(!exchanges.completed(&mut other_session).await);
+    }
+    let mut exchanges = Exchanges::new(None, 1);
+    exchanges
+        .story
+        .spawn(async move { (request, Err(Error::DonorInventoryFull)) });
+    assert!(exchanges.completed(listener).await);
+}
+
 pub(in crate::net) fn reload_inventory(
     jobs: &Exchanges,
     snapshot: &nfs_storage::Snapshot,

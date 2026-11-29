@@ -123,6 +123,19 @@ pub fn collection(snapshot: &Snapshot, catalog: &Catalog) -> Result<Collection, 
     Ok(result)
 }
 
+/// Build the complete LoadInventory envelope, including its size check.
+pub(crate) fn load_envelope(
+    sequence: u32,
+    snapshot: &Snapshot,
+    catalog: &Catalog,
+) -> Result<Envelope, Error> {
+    Ok(Envelope::from_collection(
+        sequence,
+        &collection(snapshot, catalog)?,
+        catalog,
+    )?)
+}
+
 /// Convert complete typed state, with both codec and repository bounds.
 /// Wire item-reference bytes and the repository's internal byte order are
 /// intentionally separated through ItemId, including IDs above i64::MAX.
@@ -363,9 +376,7 @@ pub fn answer_load_with_unlocks(
     } else {
         persistent
     };
-    let collection = collection(&snapshot, catalog.bindings())?;
-    let bytes =
-        Envelope::from_collection(request.sequence, &collection, catalog.bindings())?.encode()?;
+    let bytes = load_envelope(request.sequence, &snapshot, catalog.bindings())?.encode()?;
     Ok(Some(Reply {
         generation: snapshot.generation,
         bytes,

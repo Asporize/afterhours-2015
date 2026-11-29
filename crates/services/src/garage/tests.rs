@@ -548,3 +548,57 @@ fn completed_donor_rewards_can_be_claimed_or_sold_once_after_restart() {
     drop(repo);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn inbox_claim_requires_a_garage_slot_and_replays_after_warehousing() {
+    use nfs_world_core::items::{CLAIMABLE, ClaimRequest, OWNED};
+
+    let repo = MemoryRepository::default();
+    let account = who(1);
+    let catalog = catalog();
+    let session = init(&repo, account);
+    let bought = purchase(&repo, account, session, 2).unwrap();
+    let vehicle = car(&bought);
+    let reward = id(100);
+    let stock_part = bought.snapshot.items[&id(vehicle)].sub_items[0];
+    let mut inbox_part = bought.snapshot.items[&stock_part].clone();
+    inbox_part.id = reward;
+    inbox_part.owner = None;
+    inbox_part.state = CLAIMABLE;
+    repo.apply(
+        account,
+        &Batch {
+            id: 77,
+            expected_generation: bought.snapshot.generation,
+            ops: vec![Op::Insert(inbox_part)],
+        },
+        Timestamp(4),
+    )
+    .unwrap();
+    let request = ClaimRequest {
+        sequence: 3,
+        vehicle,
+        items: vec![reward.get()],
+    };
+    let command = CommandId {
+        session,
+        sequence: request.sequence,
+    };
+    let submit = |now| claim(&repo, account, &catalog, command, &request, Timestamp(now));
+
+    let stored = move_to_warehouse(&repo, account, &catalog, vehicle, 0, Timestamp(5)).unwrap();
+    assert_eq!(submit(6).unwrap_err(), Error::Rejected(Reason::Owner));
+    assert_eq!(repo.snapshot(account).unwrap(), stored);
+
+    take_from_warehouse(&repo, account, &catalog, vehicle, 3, None, Timestamp(7)).unwrap();
+    let claimed = submit(8).unwrap();
+    assert!(!claimed.replayed);
+    let record = &claimed.snapshot.items[&reward];
+    assert_eq!((record.state, record.owner), (OWNED, Some(id(vehicle))));
+
+    let stored = move_to_warehouse(&repo, account, &catalog, vehicle, 3, Timestamp(9)).unwrap();
+    let replay = submit(10).unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.items, claimed.items);
+    assert_eq!(repo.snapshot(account).unwrap(), stored);
+}

@@ -92,7 +92,7 @@ impl Profile {
                 let mut reward = None;
                 let snapshot = match request.action {
                     Action::Collectible { spot, message } => {
-                        nfs_services::collectibles::complete_with_message(
+                        let pickup = nfs_services::collectibles::try_pickup(
                             service.repository.as_ref(),
                             account,
                             &service.catalog,
@@ -101,6 +101,9 @@ impl Profile {
                             now,
                         )
                         .map_err(Error::Inventory)?;
+                        if pickup == nfs_services::collectibles::Pickup::InventoryFull {
+                            return Err(Error::DonorInventoryFull);
+                        }
                         service
                             .repository
                             .snapshot(account)

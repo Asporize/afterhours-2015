@@ -6,7 +6,9 @@ use super::{intro::unique, *};
 use crate::collectibles::Kind as SpotKind;
 use crate::events::discovery::Endpoint as SceneEndpoint;
 
+mod managers;
 mod photo;
+use managers::Managers;
 pub use photo::Photo;
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -204,15 +206,7 @@ impl AssetIndex {
         let accept = spot
             .accept
             .ok_or_else(|| bad("missing vista interaction"))?;
-        let managers = graph.read(scenes.roots[&sequences.manager_scene].clone())?;
-        let mut roots = [(0, 0); 3];
-        for (slot, class) in MANAGER_CLASSES.iter().enumerate() {
-            roots[slot] = scenes.endpoint(&mut graph, unique(&managers, class)?)?;
-        }
-        let sequence_manager = unique(&managers, "StateSequenceManagerEntityData")?;
-        let camera_bus = embedded_bus(&managers, sequence_manager)?;
-        let sequence_manager = scenes.endpoint(&mut graph, sequence_manager)?;
-        let mode_bus = embedded_bus(&managers, unique(&managers, MANAGER_CLASSES[1])?)?;
+        let managers = Managers::installed(&mut graph, &mut scenes, &sequences.manager_scene)?;
         let mode_name = graph.target_field(&launcher.site, "GameMode")?.0;
         let mode_nodes = graph.read(Site::root(&mode_name))?;
         let (mode_buses, mode_fields) = fields(&mode_nodes, &rules, "GameModeEntityData")?;
@@ -318,11 +312,17 @@ impl AssetIndex {
                 bindings,
             )
         };
-        let mode = layout(mode_name, mode_buses, mode_bus, mode_fields, bindings)?;
+        let mode = layout(
+            mode_name,
+            mode_buses,
+            managers.mode_bus,
+            mode_fields,
+            bindings,
+        )?;
         let camera = layout(
             camera_name,
             camera_buses,
-            camera_bus,
+            managers.camera_bus,
             camera_fields,
             camera_bindings,
         )?;
@@ -346,8 +346,8 @@ impl AssetIndex {
             mode,
             camera,
             photo,
-            managers: roots,
-            sequence_manager,
+            managers: managers.mode,
+            sequence_manager: managers.sequence,
             state,
             duration_ms,
             finish_events,

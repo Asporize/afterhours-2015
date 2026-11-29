@@ -626,7 +626,9 @@ focus points; it does not establish live driving acceptance.
 
 The server resolves donut spots, vistas, Urbex spots and donor cars from the installation.
 Each Vista and Urbex spot uses its placed interaction, launcher and camera
-bindings. After the client reports entry, the server enables the location
+bindings. When loading a prepared view, the server checks its manager endpoints
+and the buses that create the game mode and camera against the installed scene.
+After the client reports entry, the server enables the location
 panel and interaction button when the centre of the participant's ready car
 enters the installed volume. The driver can move farther into the same zone
 to reach that point. Once the server sends the camera and its launch command,
@@ -676,7 +678,9 @@ The saved profile and the server's group notification matched that count.
 Donor cars use the same entry and position checks for the location panel
 and the pickup button. An uncollected donor offers its part. An accepted
 pickup queues the installed reward and the collection mark in one account
-transaction. Repeat presses share the pending pickup until the server finishes
+transaction. If the reward would put the full inventory reply over its 1 MiB
+limit, the driver stays connected and can retry the pickup after freeing space.
+Repeat presses share the pending pickup until the server finishes
 saving it. To check this in game, collect a donor part, inspect the parts
 inbox in the garage, then revisit the donor after restarting the same profile.
 The collected donor should show its name and the donor count out of 24. The
@@ -704,8 +708,10 @@ For a separate menu or inbox check on a stopped test profile, run
 `nfs-server collectibles <game-dir> <data-dir> <local-account-hex> <installed-spot-id>`.
 This operator action persists the completion and the installed donor reward
 in a single account transaction. The result reports whether this invocation
-newly collected the spot. In the garage, Claim transfers the reward to the
-selected vehicle, and Sell uses the unclaimed item's stored sale price.
+newly collected the spot. Claim transfers the reward to a vehicle in one of
+the current garage slots. If that vehicle moved to the warehouse before the
+claim, the part stays in the inbox. Repeating a completed claim returns the
+original receipt. Sell uses the unclaimed item's stored sale price.
 The command requires an existing account directory and checks the account and
 content-cache paths before writing. Keep both outside the game installation.
 

@@ -69,6 +69,9 @@ pub fn claim(
             .ok_or(Error::Rejected(Reason::Owner))?;
         if vehicle.owner.is_some()
             || vehicle.state != items::OWNED
+            || snapshot
+                .garage
+                .is_none_or(|slots| !slots.0.contains(&Some(vehicle.id)))
             || catalog
                 .bindings()
                 .class(&vehicle.definition.0)

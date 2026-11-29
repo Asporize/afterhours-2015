@@ -30,6 +30,7 @@ pub(super) struct Active {
     volume: Endpoint,
     ghost: u16,
     prompt: Option<Endpoint>,
+    rearm_prompt: bool,
     progress: Progress,
     profile: std::sync::Weak<crate::persistent::Loaded>,
 }
@@ -134,6 +135,27 @@ fn update_progress(
 }
 
 impl PlayerListener {
+    /// The client can consume the pickup prompt even when the inbox has no room.
+    pub(in crate::net) fn retry_donor_prompt(&mut self, participant: u16, key: u32) {
+        let Some(hud) = self.collectible_huds.get_mut(&participant) else {
+            return;
+        };
+        let Some(content) = &self.prologue else {
+            return;
+        };
+        let spots = &content.volumes.collectibles;
+        let Ok(index) = spots.binary_search_by_key(&hud.volume, |s| s.volume) else {
+            return;
+        };
+        let spot = &spots[index];
+        if spot.donor.is_some()
+            && crate::persistent::key(&spot.id.to_ascii_lowercase()) == key
+            && hud.offers(spot)
+        {
+            hud.rearm_prompt = true;
+        }
+    }
+
     pub(super) fn advance_collectible_huds(&mut self) -> Result<(), Error> {
         if !self.pending_entries.is_empty()
             || self.pending.len() >= MAX_PENDING
@@ -213,14 +235,11 @@ impl PlayerListener {
                         .as_ref()
                         .is_some_and(|v| v.participant == participant)
             });
-            let previous = self
-                .collectible_huds
-                .get(&participant)
-                .and_then(|live| live.prompt);
-            if self
-                .collectible_huds
-                .get(&participant)
-                .is_some_and(|hud| hud.profile.ptr_eq(&profile) && hud.prompt == prompt)
+            let live = self.collectible_huds.get(&participant);
+            let previous = live.and_then(|hud| hud.prompt);
+            let rearm = live.is_some_and(|hud| hud.rearm_prompt) && prompt.is_some();
+            if !rearm
+                && live.is_some_and(|hud| hud.profile.ptr_eq(&profile) && hud.prompt == prompt)
             {
                 continue;
             }
@@ -235,6 +254,7 @@ impl PlayerListener {
             if let Some(live) = self.collectible_huds.get_mut(&participant)
                 && progress == live.progress
                 && previous == prompt
+                && !rearm
             {
                 live.profile = profile;
                 continue;
@@ -253,7 +273,7 @@ impl PlayerListener {
             }
             // The entry follows the panel through the same replication FIFO, even
             // when creation and prompt cannot fit together in one packet.
-            if prompt != previous
+            if (prompt != previous || rearm)
                 && let Some(endpoint) = prompt.or(previous)
             {
                 let call = activities::prompt_call(&players, endpoint, prompt.is_some())?;
@@ -267,6 +287,7 @@ impl PlayerListener {
                     volume: spot.volume,
                     ghost,
                     prompt,
+                    rearm_prompt: false,
                     progress,
                     profile,
                 },

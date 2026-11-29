@@ -63,9 +63,9 @@ impl Placed {
 }
 
 impl AssetIndex {
-    /// Verify the prepared photographs against their installed spawners. The caller
-    /// has already matched each view/launcher to the complete installed spot roster.
-    /// Read each relevant scene once, without rebuilding game modes or cameras.
+    /// Verify the views' shared managers and each photograph's placed spawner.
+    /// The caller has already matched each launcher to the installed spot roster.
+    /// Neither validation needs to rebuild the individual cameras.
     pub fn validate_vista_photos(&mut self, views: &[View]) -> Result<(), Error> {
         if views.is_empty() {
             return Ok(());
@@ -91,6 +91,12 @@ impl AssetIndex {
             endpoints: Default::default(),
             loaded: Default::default(),
         };
+        let managers = Managers::installed(
+            &mut Graph::new(&mut self.assets),
+            &mut lookup,
+            &self.identity.sequences.manager_scene,
+        )?;
+        managers.validate(views)?;
         for (ordinal, scene) in startup
             .iter()
             .enumerate()
