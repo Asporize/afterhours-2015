@@ -668,6 +668,11 @@ Check from outside the spot. Collect another spot of the same type and
 select the original marker again. Its count should increase by one and
 remain at that value after restarting the game and server with the same profile.
 
+In a Windows game check, restarting the client and server restored nine spots.
+The phone map showed 2/30 vistas, 1/10 Urbex, 3/24 donor cars and 3/30 donuts.
+The driver then collected another donut and saw the map update to 4/30.
+The saved profile and the server's group notification matched that count.
+
 Donor cars use the same entry and position checks for the location panel
 and the pickup button. An uncollected donor offers its part. An accepted
 pickup queues the installed reward and the collection mark in one account
@@ -703,3 +708,10 @@ newly collected the spot. In the garage, Claim transfers the reward to the
 selected vehicle, and Sell uses the unclaimed item's stored sale price.
 The command requires an existing account directory and checks the account and
 content-cache paths before writing. Keep both outside the game installation.
+
+In separate Windows checks, selling an unclaimed donor part credited 228
+and removed that part from the inbox. A second donor reward was claimed and
+equipped on a Subaru BRZ. After restarting, the saved vehicle still listed
+the supercharger among its installed parts. SQLite regression tests also
+cover replaying the same sale after reopening the store and checking that a
+second account retains its inventory and balance.
