@@ -16,6 +16,8 @@
 //! threshold, yaw rotation accumulates; every full turn fires
 //! `OnDonutCompleted`. Leaving the window resets the accumulation.
 use super::{Error, finite};
+mod placed;
+pub use placed::PlacedTurn;
 
 /// `OnDonutCompleted` (hash of the name).
 pub const ON_DONUT_COMPLETED: u32 = 0x79b8_a6ed;
@@ -60,6 +62,44 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> Result<f32, Error> {
     finite(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
 }
 
+#[derive(Clone, Copy)]
+struct Slip {
+    speed_mph: f32,
+    along: f32,
+    scale: f32,
+}
+
+impl Slip {
+    fn in_window(self, configuration: Configuration) -> bool {
+        self.speed_mph >= configuration.min_linear_velocity
+            && self.speed_mph <= configuration.max_linear_velocity
+            && (configuration.allow_donuts_in_reverse || self.along > 0.0)
+    }
+}
+
+impl Sample {
+    fn slip(self) -> Result<Slip, Error> {
+        let [right, _, forward] = self.basis;
+        let lateral = dot(self.velocity, right)?;
+        let along = dot(self.velocity, forward)?;
+        let planar = finite((lateral * lateral + along * along).sqrt())?;
+        let speed = finite(dot(self.velocity, self.velocity)?.sqrt())?;
+        Ok(Slip {
+            speed_mph: finite(speed * super::road::METRES_PER_SECOND_TO_MPH)?,
+            along,
+            scale: if planar > f32::EPSILON {
+                finite(lateral.abs() / planar)?
+            } else {
+                0.0
+            },
+        })
+    }
+
+    fn yaw_rate(self) -> Result<f32, Error> {
+        dot(self.angular_velocity, self.basis[1])
+    }
+}
+
 /// Ineligible time tolerated before the accumulation resets: a doughnut at
 /// walking pace dips below the 5 mph floor between samples (E918, E919).
 pub const GRACE_SECONDS: f32 = 0.5;
@@ -85,22 +125,9 @@ impl Node {
         if finite(elapsed)? < 0.0 {
             return Err(Error::Bound);
         }
-        let [right, up, forward] = sample.basis;
-        let lateral = dot(sample.velocity, right)?;
-        let along = dot(sample.velocity, forward)?;
-        let planar = finite((lateral * lateral + along * along).sqrt())?;
-        let speed = finite(dot(sample.velocity, sample.velocity)?.sqrt())?;
-        let speed_mph = finite(speed * super::road::METRES_PER_SECOND_TO_MPH)?;
-        let scale = if planar > f32::EPSILON {
-            finite(lateral.abs() / planar)?
-        } else {
-            0.0
-        };
-        let direction_ok = configuration.allow_donuts_in_reverse || along > 0.0;
-        let eligible = speed_mph >= configuration.min_linear_velocity
-            && speed_mph <= configuration.max_linear_velocity
-            && direction_ok
-            && scale >= configuration.donut_scale_threshold;
+        let slip = sample.slip()?;
+        let eligible =
+            slip.in_window(configuration) && slip.scale >= configuration.donut_scale_threshold;
         if !eligible {
             self.lapsed = finite(self.lapsed + elapsed)?;
             if self.lapsed > GRACE_SECONDS {
@@ -113,7 +140,7 @@ impl Node {
         if self.eligible < configuration.time_in_donut_threshold {
             return Ok(false);
         }
-        let yaw_rate = dot(sample.angular_velocity, up)?.abs();
+        let yaw_rate = sample.yaw_rate()?.abs();
         self.turned = finite(self.turned + yaw_rate * elapsed)?;
         if self.turned >= std::f32::consts::TAU {
             self.turned -= std::f32::consts::TAU;
@@ -158,6 +185,94 @@ mod tests {
         assert_eq!(completed, 1);
         assert!((node.turned - (8.0 - std::f32::consts::TAU)).abs() < 1e-3);
     }
+    #[test]
+    fn placed_slip_is_measured_over_a_whole_directed_turn_in_either_direction() {
+        for yaw in [2.0, -2.0] {
+            let mut placed = PlacedTurn::default();
+            let mut scoring = Node::default();
+            for i in 0..26 {
+                // One second of regained grip followed by one second of stronger slip.
+                let sample = if i % 8 < 4 {
+                    sliding(3.0, 4.0, yaw)
+                } else {
+                    sliding(4.0, 1.0, yaw)
+                };
+                // Each step is half a radian. No credit for a partial revolution.
+                assert_eq!(
+                    placed.step(CONFIGURATION, sample, 0.25).unwrap(),
+                    i == 12 || i == 25
+                );
+                assert!(!scoring.step(CONFIGURATION, sample, 0.25).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn placed_turns_reject_grip_circles_zigzags_and_separated_partial_turns() {
+        for sample in [
+            sliding(0.0, 5.0, 2.0),  // Ordinary circle without sideways slip.
+            sliding(4.0, -1.0, 2.0), // Sustained reverse.
+            sliding(0.5, 0.1, 2.0),  // Below the speed floor.
+            sliding(22.0, 1.0, 2.0), // Above the speed ceiling.
+        ] {
+            let mut placed = PlacedTurn::default();
+            for _ in 0..24 {
+                assert!(!placed.step(CONFIGURATION, sample, 0.25).unwrap());
+            }
+        }
+        let mut placed = PlacedTurn::default();
+        for i in 0..54 {
+            let yaw = if (i / 9) % 2 == 0 { -2.0 } else { 2.0 };
+            assert!(
+                !placed
+                    .step(CONFIGURATION, sliding(4.0, 1.0, yaw), 0.25)
+                    .unwrap()
+            );
+        }
+        let spin = sliding(4.0, 1.0, 2.0);
+        let mut placed = PlacedTurn::default();
+        for sample in [spin; 8]
+            .into_iter()
+            .chain([sliding(0.0, 0.0, 0.0); 3])
+            .chain([spin; 8])
+        {
+            assert!(!placed.step(CONFIGURATION, sample, 0.25).unwrap());
+        }
+    }
+
+    #[test]
+    fn placed_slip_weights_rotation_and_obeys_the_installed_reverse_and_time_settings() {
+        let mut placed = PlacedTurn::default();
+        // Strong slip for two seconds but only one radian, then low slip for
+        // the rest of the turn. Time averaging would overstate the slide.
+        for _ in 0..8 {
+            assert!(
+                !placed
+                    .step(CONFIGURATION, sliding(5.0, 0.5, 0.5), 0.25)
+                    .unwrap()
+            );
+        }
+        for _ in 0..5 {
+            assert!(
+                !placed
+                    .step(CONFIGURATION, sliding(2.0, 5.0, 4.5), 0.25)
+                    .unwrap()
+            );
+        }
+
+        let configured = Configuration {
+            allow_donuts_in_reverse: true,
+            time_in_donut_threshold: 1.0,
+            ..CONFIGURATION
+        };
+        let reverse = sliding(4.0, -1.0, -2.0);
+        let mut placed = PlacedTurn::default();
+        for _ in 0..16 {
+            assert!(!placed.step(configured, reverse, 0.25).unwrap());
+        }
+        assert!(placed.step(configured, reverse, 0.25).unwrap());
+    }
+
     #[test]
     fn leaving_the_window_resets_and_reverse_is_rejected_unless_allowed() {
         let mut node = Node::default();

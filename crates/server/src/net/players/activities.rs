@@ -34,7 +34,7 @@ pub(super) type Inside = BTreeMap<(u16, Site), Presence>;
 pub(super) struct DonutRun {
     site: Site,
     visit: u64,
-    detector: nfs_world::scoring::donut::Node,
+    detector: nfs_world::scoring::donut::PlacedTurn,
 }
 
 pub(super) fn prompt_call(

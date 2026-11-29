@@ -665,6 +665,12 @@ Each placed donor names its own phone message. The server stores it with the
 reward and announces it once on the Underground message manager. Check the
 orange New Part Collected! notification and the part description on first pickup.
 
+At a donut spot the server follows the participant's car through one turn in
+the same direction. It estimates average sideways slip by weighting each
+sample by the angle swept. Speed and forward or reverse motion must meet the
+placed query's limits. Leaving the volume starts a new attempt. The separate
+15-second delay between donut REP awards does not delay collection.
+
 Return to a collected donut spot. Its panel should show the spot name, donut
 icon and donut count out of 30. Perform the maneuver again, then leave and
 re-enter the zone. The collected count should stay the same.
