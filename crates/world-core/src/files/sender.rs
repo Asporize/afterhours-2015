@@ -45,14 +45,14 @@ enum Phase {
     Done,
 }
 
-/// The caller supplies fresh receipt identities from its connection. It must
-/// cancel an old receipt when retrying and discard this sender on disconnect.
-/// Exactly one record is awaiting application acceptance at a time.
+/// One record is awaiting application acceptance at a time. Each transmission
+/// of that record has a fresh receipt from the caller's connection.
 pub struct Sender<T> {
     data: Option<Completed>,
     policy: Policy,
     phase: Phase,
-    waiting: Option<(T, u64)>,
+    receipts: Vec<T>,
+    last_sent: u64,
     attempts: u8,
     started: u64,
     now: u64,
@@ -74,7 +74,8 @@ impl<T: Copy + Eq> Sender<T> {
             data: Some(data),
             policy,
             phase: Phase::Start,
-            waiting: None,
+            receipts: Vec::new(),
+            last_sent: now,
             attempts: 0,
             started: now,
             now,
@@ -99,13 +100,20 @@ impl<T: Copy + Eq> Sender<T> {
     fn fail(&mut self, error: Error) {
         self.failed = Some(error);
         self.data = None;
-        self.waiting = None;
     }
     pub fn done(&self) -> bool {
         self.phase == Phase::Done
     }
     pub fn waiting(&self) -> Option<T> {
-        self.waiting.map(|(t, _)| t)
+        self.receipts
+            .last()
+            .copied()
+            .filter(|_| self.failed.is_none())
+    }
+    /// Connection-owned receipts for the current record, bounded by max_attempts.
+    /// On terminal failure these stay available to the caller for cleanup.
+    pub fn receipts(&self) -> impl Iterator<Item = T> + '_ {
+        self.receipts.iter().copied()
     }
     pub fn size(&self) -> Option<usize> {
         self.data.as_ref().map(|d| d.bytes.len())
@@ -133,10 +141,7 @@ impl<T: Copy + Eq> Sender<T> {
     /// retry; socket/window backpressure can leave it pending unchanged.
     pub fn offer(&mut self, now: u64) -> Result<Option<Record>, Error> {
         self.clock(now)?;
-        if self.done()
-            || self
-                .waiting
-                .is_some_and(|(_, sent)| now - sent < self.policy.retry_ms)
+        if self.done() || (!self.receipts.is_empty() && now - self.last_sent < self.policy.retry_ms)
         {
             return Ok(None);
         }
@@ -149,21 +154,23 @@ impl<T: Copy + Eq> Sender<T> {
     /// Associate an actually sent record with its application receipt. A stale
     /// or different record cannot advance or overwrite this transfer.
     pub fn sent(&mut self, record: &Record, token: T, now: u64) -> Result<(), Error> {
-        if self.offer(now)?.as_ref() != Some(record) || self.waiting() == Some(token) {
+        if self.offer(now)?.as_ref() != Some(record) || self.receipts.contains(&token) {
             return Err(Error::State);
         }
-        self.waiting = Some((token, now));
+        self.receipts.push(token);
+        self.last_sent = now;
         self.attempts += 1;
         Ok(())
     }
-    /// Return false for an obsolete receipt, including a previous retry.
+    /// A rejection applies to one attempt. Acceptance of any attempt completes
+    /// this record and makes every other receipt for it obsolete.
     pub fn acknowledge(&mut self, token: T, accepted: bool, now: u64) -> Result<bool, Error> {
         self.clock(now)?;
-        if self.waiting() != Some(token) {
+        let Some(index) = self.receipts.iter().position(|&ticket| ticket == token) else {
             return Ok(false);
-        }
-        self.waiting = None;
+        };
         if !accepted {
+            self.receipts.remove(index);
             return Ok(true);
         }
         let data = self.data.as_ref().ok_or(Error::State)?;
@@ -186,6 +193,7 @@ impl<T: Copy + Eq> Sender<T> {
             Phase::Finish => Phase::Done,
             Phase::Done => return Err(Error::State),
         };
+        self.receipts.clear();
         self.attempts = 0;
         if self.done() {
             self.data = None;

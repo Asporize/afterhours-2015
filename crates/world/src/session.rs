@@ -915,10 +915,8 @@ impl Host {
             self.level_loaded = None;
             world.player_entry.release(&mut application);
             for file in &mut self.files {
-                if let Some(file) = file.take()
-                    && let Some(ticket) = file.receipt
-                {
-                    application.release_delivery(ticket);
+                if let Some(file) = file.take() {
+                    files::release_receipts(&file, &mut application);
                 }
             }
             self.stage = Stage::Closed(Some(application));

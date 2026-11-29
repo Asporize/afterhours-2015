@@ -324,14 +324,19 @@ fn file_deadline_releases_receipt_and_other_connection_is_unchanged() {
     b.queue_file(5, &data, now).unwrap();
     a.poll(now + 1);
     b.poll(now + 1);
-    let ta = a.files[0].as_ref().unwrap().receipt.unwrap();
-    let tb = b.files[1].as_ref().unwrap().receipt.unwrap();
+    a.poll(now + 1 + sender::Policy::default().retry_ms);
+    let ta: Vec<_> = a.files[0].as_ref().unwrap().receipts().collect();
+    assert_eq!(ta.len(), 2);
+    let tb = b.files[1].as_ref().unwrap().waiting().unwrap();
     let out = a.poll(now + sender::Policy::default().deadline_ms);
     assert!(out.events.contains(&Event::FileError {
         handler: 4,
         error: sender::Error::Deadline
     }));
-    assert_eq!(a.application().unwrap().delivery_status(ta), None);
+    assert!(
+        ta.into_iter()
+            .all(|t| a.application().unwrap().delivery_status(t).is_none())
+    );
     assert_eq!(
         b.application().unwrap().delivery_status(tb),
         Some(application::delivery::Status::Pending)
@@ -518,20 +523,25 @@ fn file_queue_uses_current_receipts_retries_and_cleans_up_on_close() {
     host.queue_file(4, &data, t).unwrap();
     host.queue_file(5, &data, t).unwrap();
     host.poll(t);
+    let retry = t + crate::files::sender::Policy::default().retry_ms;
+    host.poll(retry);
     let tickets = host
         .files
         .each_ref()
-        .map(|f| f.as_ref().unwrap().receipt.unwrap());
+        .map(|f| f.as_ref().unwrap().receipts().collect::<Vec<_>>());
+    assert!(tickets.iter().all(|attempts| attempts.len() == 2));
     assert!(host.cancel_file(4));
-    assert_eq!(
-        host.application().unwrap().delivery_status(tickets[0]),
-        None
+    assert!(
+        tickets[0]
+            .iter()
+            .all(|&t| host.application().unwrap().delivery_status(t).is_none())
     );
-    host.receive(&client.close(), t + 1, &mut listener);
+    host.receive(&client.close(), retry + 1, &mut listener);
     assert!(host.files.iter().all(Option::is_none));
-    assert_eq!(
-        host.application().unwrap().delivery_status(tickets[1]),
-        None
+    assert!(
+        tickets[1]
+            .iter()
+            .all(|&t| host.application().unwrap().delivery_status(t).is_none())
     );
 }
 impl Listener for AcceptSignals {
@@ -3405,4 +3415,5 @@ fn queued_replication_bits_measure_what_the_host_admits() {
     const { assert!(MAX_REPLICATION_FRAME_BITS <= application::OUTBOUND_FRAME_BITS) };
 }
 
+mod late_file_ack;
 mod loading;

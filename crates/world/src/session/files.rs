@@ -12,9 +12,43 @@ use crate::{
 };
 use application::delivery::{Status, Ticket};
 
-pub(super) struct Outgoing {
-    sender: Sender<Ticket>,
-    pub receipt: Option<Ticket>,
+pub(super) type Outgoing = Sender<Ticket>;
+
+pub(super) fn release_receipts(file: &Outgoing, application: &mut application::Application) {
+    for ticket in file.receipts() {
+        application.release_delivery(ticket);
+    }
+}
+
+fn observe_receipts(
+    file: &mut Outgoing,
+    application: &mut application::Application,
+    now: u64,
+) -> Result<(), Error> {
+    let mut rejected = Vec::new();
+    let mut accepted = None;
+    for ticket in file.receipts() {
+        match application.delivery_status(ticket) {
+            Some(Status::Pending) => {}
+            Some(Status::Accepted) => accepted = Some(ticket),
+            Some(Status::Rejected) => rejected.push(ticket),
+            None => return Err(Error::State),
+        }
+    }
+    if let Some(ticket) = accepted {
+        // The first acceptance advances the record and invalidates all copies.
+        let receipts: Vec<_> = file.receipts().collect();
+        file.acknowledge(ticket, true, now)?;
+        for receipt in receipts {
+            application.release_delivery(receipt);
+        }
+    } else {
+        for ticket in rejected {
+            file.acknowledge(ticket, false, now)?;
+            application.release_delivery(ticket);
+        }
+    }
+    Ok(())
 }
 
 impl Host {
@@ -32,10 +66,7 @@ impl Host {
         if data.name.len() > crate::files::MAX_NAME || data.bytes.len() > crate::files::MAX_BYTES {
             return Err(Error::Bound);
         }
-        self.files[index] = Some(Outgoing {
-            sender: Sender::new(data.clone(), Policy::default(), now)?,
-            receipt: None,
-        });
+        self.files[index] = Some(Sender::new(data.clone(), Policy::default(), now)?);
         Ok(())
     }
 
@@ -46,10 +77,8 @@ impl Host {
         let Some(file) = self.files[index as usize].take() else {
             return false;
         };
-        if let Stage::Running { application, .. } = &mut self.stage
-            && let Some(ticket) = file.receipt
-        {
-            application.release_delivery(ticket);
+        if let Stage::Running { application, .. } = &mut self.stage {
+            release_receipts(&file, application);
         }
         true
     }
@@ -65,24 +94,11 @@ impl Host {
             let Some(file) = slot else { continue };
             let handler = index as u8 + 4;
             let result = (|| -> Result<(), Error> {
-                if let Some(ticket) = file.receipt {
-                    match application.delivery_status(ticket) {
-                        Some(Status::Pending) => {}
-                        Some(status) => {
-                            application.release_delivery(ticket);
-                            file.receipt = None;
-                            file.sender
-                                .acknowledge(ticket, status == Status::Accepted, now)?;
-                        }
-                        None => return Err(Error::State),
-                    }
-                }
-                let Some(record) = file.sender.offer(now)? else {
+                observe_receipts(file, application, now)?;
+                let Some(record) = file.offer(now)? else {
                     return Ok(());
                 };
-                let body = record
-                    .encode(file.sender.size())
-                    .map_err(|_| Error::Bound)?;
+                let body = record.encode(file.size()).map_err(|_| Error::Bound)?;
                 let mut bits = BitWriter::new();
                 bits.put(1 << handler, 6).put_span(body.span()).align();
                 if bits.len() > application::OUTBOUND_FRAME_BITS {
@@ -98,12 +114,9 @@ impl Host {
                         return Err(Error::State);
                     }
                 };
-                if let Err(error) = file.sender.sent(&record, ticket, now) {
+                if let Err(error) = file.sent(&record, ticket, now) {
                     application.release_delivery(ticket);
                     return Err(error);
-                }
-                if let Some(old) = file.receipt.replace(ticket) {
-                    application.release_delivery(old);
                 }
                 for body in bodies {
                     match link.send_application(&body, now) {
@@ -120,12 +133,10 @@ impl Host {
                 Ok(())
             })();
             if let Err(error) = result {
-                if let Some(ticket) = file.receipt.take() {
-                    application.release_delivery(ticket);
-                }
+                release_receipts(file, application);
                 *slot = None;
                 out.events.push(Event::FileError { handler, error });
-            } else if file.sender.done() {
+            } else if file.done() {
                 *slot = None;
                 out.events.push(Event::FileComplete { handler });
             }

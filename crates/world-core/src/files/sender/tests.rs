@@ -23,14 +23,15 @@ fn loss_rejection_and_obsolete_receipts_preserve_exact_output() {
     assert_eq!(s.offer(999), Ok(None));
     assert_eq!(s.offer(1000), Ok(Some(start.clone())));
     s.sent(&start, 2, 1000).unwrap();
-    assert!(!s.acknowledge(1, true, 1001).unwrap());
+    assert_eq!(s.receipts().collect::<Vec<_>>(), [1, 2]);
     r.receive(&start).unwrap();
-    s.acknowledge(2, false, 1002).unwrap();
-    assert_eq!(s.offer(1002), Ok(Some(start.clone())));
-    s.sent(&start, 3, 1002).unwrap();
-    s.acknowledge(3, true, 1003).unwrap();
+    assert!(s.acknowledge(2, false, 1002).unwrap());
+    assert_eq!(s.offer(1002), Ok(None));
+    assert!(s.acknowledge(1, true, 1500).unwrap());
+    assert_eq!(s.receipts().count(), 0);
+    assert!(!s.acknowledge(2, true, 1501).unwrap());
     let mut kinds = [0usize; 3];
-    let mut now = 1004;
+    let mut now = 1502;
     while let Some(record) = s.offer(now).unwrap() {
         let wire = record.encode(s.size()).unwrap();
         let (decoded, used) = crate::files::decode(wire.span(), r.size()).unwrap();
@@ -42,6 +43,13 @@ fn loss_rejection_and_obsolete_receipts_preserve_exact_output() {
             Record::Finish => 2,
         }] += 1;
         s.sent(&record, now, now).unwrap();
+        if matches!(record, Record::Finish) {
+            let first = now;
+            now += 1000;
+            s.sent(&record, now, now).unwrap();
+            assert!(s.acknowledge(first, false, now).unwrap());
+            assert_eq!(s.offer(now), Ok(None));
+        }
         s.acknowledge(now, true, now).unwrap();
         now += 1;
     }
@@ -68,6 +76,7 @@ fn deadline_retry_limit_clock_bounds_and_empty_transfer() {
     s.sent(&start, 2, 30).unwrap();
     assert_eq!(s.offer(40), Err(Error::Attempts));
     assert_eq!((s.size(), s.waiting()), (None, None));
+    assert_eq!(s.receipts().collect::<Vec<_>>(), [1, 2]);
     let mut slow = Sender::<u64>::new(data(1), policy, 0).unwrap();
     assert_eq!(slow.offer(100), Err(Error::Deadline));
     assert_eq!(slow.size(), None);
