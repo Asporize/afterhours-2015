@@ -1619,6 +1619,7 @@ pub async fn run_world<I: WorldIo>(
         if !io.send(&output.send).await {
             return WorldEnd::Ended;
         }
+        listener.observe_vista_photos(&host, io.now_ms());
         let send_and_record_ms = send_started.elapsed().as_millis() as u64;
         if (advance_ms + queue_ms + send_and_record_ms >= 100 || receive_or_poll_ms >= 250)
             && delay_reported.is_none_or(|last| io.now_ms().saturating_sub(last) >= 1000)

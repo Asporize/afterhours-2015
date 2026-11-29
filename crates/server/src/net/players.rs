@@ -200,10 +200,11 @@ pub(super) struct PlayerListener {
     tutorials: BTreeMap<u16, crate::tutorials::Session>,
     /// Last driven-distance sample per participant (position, seconds).
     tutorial_samples: BTreeMap<u16, ([f64; 3], f64)>,
-    /// Last reported inside value per participant and assigned volume.
     vista: Option<vista::Playing>,
+    vista_photos: vista::Photos,
     collectible_huds: BTreeMap<u16, collectible_hud::Active>,
     collected_markers: BTreeSet<(u16, u16)>,
+    /// Last reported inside value per participant and assigned volume.
     activity_inside: activities::Inside,
     /// Participants whose client reported a licence this session.
     licence_reported: BTreeSet<u16>,
@@ -1053,6 +1054,7 @@ impl PlayerListener {
             tutorials: BTreeMap::new(),
             tutorial_samples: BTreeMap::new(),
             vista: None,
+            vista_photos: Default::default(),
             collectible_huds: BTreeMap::new(),
             collected_markers: Default::default(),
             activity_inside: BTreeMap::new(),
@@ -1571,6 +1573,7 @@ impl Listener for PlayerListener {
         licence_reported
             .retain(|&p| players.owns_participant(HOST_SELECTOR as u8, self.persona, p));
         let mut vista = self.vista.clone();
+        let mut vista_photos = self.vista_photos.clone();
         let mut activity_inside = self.activity_inside.clone();
         let mut intro_modes = self.intro_modes.clone();
         let mut intro_movies = self.intro_movies.clone();
@@ -2030,17 +2033,6 @@ impl Listener for PlayerListener {
                     // Cleanup can be waiting for replication space. A late reply cannot award the spot.
                     continue;
                 }
-                let Some(player_index) =
-                    players.runtime_index(HOST_SELECTOR as u8, self.persona, done.participant)
-                else {
-                    return self.refuse_rpc(replication::Error::UnknownObject, body);
-                };
-                let Some(progression) = self.progression.clone() else {
-                    return self.refuse_rpc(replication::Error::Unsupported, body);
-                };
-                if story_pending.len() >= MAX_PENDING {
-                    return self.refuse_rpc(replication::Error::Bound, body);
-                }
                 let Some(view) = self
                     .prologue
                     .as_ref()
@@ -2049,20 +2041,46 @@ impl Listener for PlayerListener {
                     return self.refuse_rpc(replication::Error::Shape, body);
                 };
                 let key = nfs_services::persistent::key(&view.id.to_ascii_lowercase());
-                story_pending.push_back(super::items::story::Request {
-                    participant: done.participant,
-                    player_index: player_index.into(),
-                    progression,
-                    action: super::items::story::Action::Collectible {
-                        spot: nfs_services::collectibles::Spot { key, part: None },
-                        message: None,
-                    },
-                });
+                let Some(player_index) =
+                    players.runtime_index(HOST_SELECTOR as u8, self.persona, done.participant)
+                else {
+                    return self.refuse_rpc(replication::Error::UnknownObject, body);
+                };
+                let needs_credit = !self.spot_collected(&view.id)
+                    && self.collectible_in_flight != Some(key)
+                    && !story_pending
+                        .iter()
+                        .any(|request| request.collectible_key() == Some(key));
+                if needs_credit {
+                    let Some(progression) = self.progression.clone() else {
+                        return self.refuse_rpc(replication::Error::Unsupported, body);
+                    };
+                    if story_pending.len() >= MAX_PENDING {
+                        return self.refuse_rpc(replication::Error::Bound, body);
+                    }
+                    story_pending.push_back(super::items::story::Request {
+                        participant: done.participant,
+                        player_index: player_index.into(),
+                        progression,
+                        action: super::items::story::Action::Collectible {
+                            spot: nfs_services::collectibles::Spot { key, part: None },
+                            message: None,
+                        },
+                    });
+                }
+                match vista_photos.capture(&mut players, view, done.participant, key) {
+                    Ok(sections) => deferred_sections.extend(sections),
+                    Err(error) => return self.refuse_rpc(error, body),
+                }
+                match active.resume_prompt(&players, view, &self.world_volumes, &activity_inside) {
+                    Ok(prompt) => responses.extend(prompt),
+                    Err(error) => return self.refuse_rpc(error, body),
+                }
                 match active.retire(&mut players) {
                     Ok(section) => deferred_sections.push(section),
                     Err(error) => return self.refuse_rpc(error, body),
                 }
-                tracing::info!(participant=done.participant,spot=%view.id,"vista playback completed; saving collectible");
+                tracing::info!(participant=done.participant,spot=%view.id, needs_credit,"vista playback completed");
                 vista = None;
                 continue;
             }
@@ -2741,11 +2759,6 @@ impl Listener for PlayerListener {
                         || !activity_inside
                             .get(&(*participant, placement.volume))
                             .is_some_and(|v| v.inside)
-                        || self.spot_collected(&placement.id)
-                        || self.collectible_in_flight == Some(key)
-                        || story_pending
-                            .iter()
-                            .any(|request| request.collectible_key() == Some(key))
                         || !Self::at_collectible(
                             &players,
                             &world_cars,
@@ -2757,6 +2770,14 @@ impl Listener for PlayerListener {
                         continue;
                     }
                     if let Some(donor) = placement.donor {
+                        if self.spot_collected(&placement.id)
+                            || self.collectible_in_flight == Some(key)
+                            || story_pending
+                                .iter()
+                                .any(|r| r.collectible_key() == Some(key))
+                        {
+                            continue;
+                        }
                         let Some(player_index) =
                             players.runtime_index(HOST_SELECTOR as u8, self.persona, *participant)
                         else {
@@ -2783,6 +2804,7 @@ impl Listener for PlayerListener {
                         });
                         tracing::info!(spot=%placement.id, participant, "donor collection requested");
                     } else if vista.is_none()
+                        && vista_photos.has_capacity()
                         && let Some((index, view)) = content
                             .volumes
                             .vista_views
@@ -2790,10 +2812,14 @@ impl Listener for PlayerListener {
                             .enumerate()
                             .find(|(_, view)| view.volume == placement.volume)
                     {
+                        let Some(prompt) = placement.prompt else {
+                            return self.refuse_rpc(replication::Error::Shape, body);
+                        };
                         let (playing, created) = match vista::start(
                             &mut players,
                             view,
                             index,
+                            prompt,
                             *participant,
                             self.world_ms,
                         ) {
@@ -2817,6 +2843,10 @@ impl Listener for PlayerListener {
                             Ok(c) => c,
                             Err(e) => return self.refuse_rpc(e, body),
                         };
+                        match activities::prompt_call(&players, prompt, false) {
+                            Ok(hide) => responses.push(hide),
+                            Err(e) => return self.refuse_rpc(e, body),
+                        }
                         responses.push(nfs_world::participants::HostRpc::GameMode(launch));
                         tracing::info!(spot=%view.id,participant,mode=playing.mode,camera=playing.camera,"vista playback started");
                         records.extend(created);
@@ -2829,6 +2859,7 @@ impl Listener for PlayerListener {
                 &players,
                 &mut tutorial_sessions,
                 &mut activity_inside,
+                vista.as_ref(),
                 &mut responses,
                 body,
             ) {
@@ -3620,6 +3651,7 @@ impl Listener for PlayerListener {
         self.licence_reported = licence_reported;
         self.held_alive = held_alive;
         self.vista = vista;
+        self.vista_photos = vista_photos;
         self.activity_inside = activity_inside;
         self.intro_modes = intro_modes;
         self.intro_movies = intro_movies;

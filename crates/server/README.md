@@ -629,32 +629,42 @@ Each vista uses its placed interaction, launcher and camera bindings. Accepting
 the prompt starts the participant's view when their ready car's replicated
 position is inside the installed interaction volume. At the
 end of the authored delay the server sends the camera exit events and stops
-the sequence. The client's completion acknowledgement queues the account
-transaction. If the client does not acknowledge the stop within 15 seconds of
-its admission to the reliable session queue, the server removes the camera
-and mode without marking the spot. The driver can re-enter the spot to retry.
-The server publishes collected markers from the saved profile.
+the sequence. The first acknowledged completion queues the account transaction.
+After each acknowledgement a driver still at the spot can start the view
+again. The acknowledgement timeout starts when the reliable session
+queue accepts the stop. After 15 seconds the server releases an unacknowledged
+view and the driver can retry. The upper-right panel reads its
+collected count from the saved profile.
 
-To check in game, stop at Ventura Downtown, accept the prompt and wait for
-control to return. Check My NFS > Collectibles before and after restarting
-with the same profile. Repeat at another uncollected vista. In the Windows game check, Ventura Bay Downtown
+To check in game, stop at Ventura Downtown and accept the prompt. Watch for
+the photo flash and the change from the new trophy label to the collected
+count. While still parked, accept the prompt again. Both views should show
+the flash, and the count should increase once. Check My NFS > Collectibles
+before and after restarting with the same profile. Repeat at another
+uncollected vista. In the Windows game check, Ventura Bay Downtown
 (`Vista_006`) appeared with a check mark in the Vista Spots collection. The
 client acknowledged the six-second sequence and a separate read of the
 profile database found the collected row. The menu after a full restart
 still needs live confirmation. Earlier Windows sessions also completed
 `Vista_007` and `Vista_008`.
 
-At a donor car, entering its assigned volume enables the collection prompt.
+At an uncollected donor car, entering its assigned volume enables the collection prompt.
 At pickup the server checks the ready, participant-owned car's replicated
 position against the placed filter's oriented box. An accepted pickup queues
 the installed reward and the collection mark in one account
 transaction. Repeat presses share the pending pickup until the server finishes
 saving it. To check this in game, collect a donor part, inspect the parts
 inbox in the garage, then revisit the donor after restarting the same profile.
+The collected donor should show its name and the donor count out of 24. The
+pickup button should disappear and the revisit should award no additional part.
 
 Each placed donor names its own phone message. The server stores it with the
 reward and announces it once on the Underground message manager. Check the
 orange New Part Collected! notification and the part description on first pickup.
+
+Return to a collected donut spot. Its panel should show the spot name, donut
+icon and donut count out of 30. Perform the maneuver again, then leave and
+re-enter the zone. The collected count should stay the same.
 
 For a separate menu or inbox check on a stopped test profile, run
 `nfs-server collectibles <game-dir> <data-dir> <local-account-hex> <installed-spot-id>`.

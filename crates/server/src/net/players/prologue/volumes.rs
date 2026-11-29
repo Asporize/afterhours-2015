@@ -1219,7 +1219,7 @@ mod tests {
     }
 
     #[test]
-    fn vista_prompt_switches_once_per_crossing_and_rearms_on_return() {
+    fn restored_vista_prompt_switches_once_per_crossing_and_rearms_on_return() {
         use super::super::tests::send;
         let (mut listener, participant, _) = at_drive_boundary();
         listener.advance_prologue().unwrap();
@@ -1228,6 +1228,7 @@ mod tests {
         }
         let volume = site(70);
         let prompt = site(31);
+        restore_collected(&mut listener, "Vista_Test");
         Arc::make_mut(listener.prologue.as_mut().unwrap())
             .volumes
             .collectibles
@@ -1285,6 +1286,21 @@ mod tests {
         }
     }
 
+    fn restore_collected(listener: &mut PlayerListener, id: &str) {
+        use crate::persistent::key;
+        let (_, _, mut snapshot) = crate::progression::tests::local();
+        snapshot
+            .tables
+            .get_mut(&key("CollectiblesTable"))
+            .unwrap()
+            .rows
+            .entry(key(&id.to_ascii_lowercase()).into())
+            .or_default()
+            .insert(key("Collected"), nfs_storage::tables::Value::Int(1));
+        let catalog = crate::progression::tests::tables();
+        listener.persistent = Some(Arc::new(catalog.view(&snapshot).unwrap()));
+    }
+
     fn vista_placement(
         view: &nfs_content::events::vista::View,
         bounds: nfs_content::collectibles::Bounds,
@@ -1313,7 +1329,7 @@ mod tests {
                 type_id,
                 local_index: 0,
             },
-            catalog: vec![(1, 1), (2, 1)],
+            catalog: vec![(1, 1), (2, 1), (4, 1)],
             bus_count: 1,
             sub_id: 1,
             occurrence: 0,
@@ -1353,6 +1369,30 @@ mod tests {
                     ),
                 ],
             ),
+            photo: nfs_content::events::vista::Photo {
+                layout: layout(
+                    4,
+                    vec![
+                        (Kind::Root, None),
+                        (
+                            Kind::RpcReference,
+                            Some(Binding::Scene {
+                                content_key: 909,
+                                serializer: 5,
+                            }),
+                        ),
+                        (
+                            Kind::RpcReference,
+                            Some(Binding::Scene {
+                                content_key: 909,
+                                serializer: 6,
+                            }),
+                        ),
+                    ],
+                ),
+                event_id: site(117),
+                hold_ms: 500,
+            },
             managers: [(909, 1), (909, 2), (909, 3)],
             sequence_manager: (909, 4),
             state: 1,
@@ -1365,9 +1405,15 @@ mod tests {
     fn vista_spawns_the_bound_camera_and_stops_it_once_at_its_deadline() {
         let (mut listener, participant, _) = at_drive_boundary();
         let view = fixture_view();
-        let (mut active, records) =
-            crate::net::players::vista::start(&mut listener.players, &view, 0, participant, 200)
-                .unwrap();
+        let (mut active, records) = crate::net::players::vista::start(
+            &mut listener.players,
+            &view,
+            0,
+            site(31),
+            participant,
+            200,
+        )
+        .unwrap();
         assert_eq!(records.len(), 2);
         assert_eq!((active.mode, active.camera), (records[0].id, records[1].id));
         let mut calls = vec![];
@@ -1388,10 +1434,11 @@ mod tests {
 
     #[test]
     fn vista_timeout_releases_only_its_entities_and_accepts_a_new_view() {
-        use super::super::tests::{native_completion, send};
+        use super::super::tests::{fixture_scene_roles, native_completion, send};
         let (mut listener, participant, _) = at_drive_boundary();
         listener.advance_prologue().unwrap();
         super::super::tests::send_all(&mut listener);
+        listener.roles = Some(fixture_scene_roles(&listener));
         listener.progression = Some(Arc::new(
             crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap(),
         ));
@@ -1426,6 +1473,20 @@ mod tests {
         assert!(listener.vista.is_none());
         assert!(send(&mut listener, 3, 47, press.span()));
         let first = listener.vista.clone().unwrap();
+        let prompt = listener.players.objects().scene_endpoint(909, 31).unwrap();
+        let prompt_methods = |calls: &[HostRpc]| {
+            calls
+                .iter()
+                .filter_map(|rpc| match rpc {
+                    HostRpc::GameMode(c) if (c.target, c.selector) == prompt => Some(c.method),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            prompt_methods(&super::super::tests::send_all(&mut listener)),
+            [0, 1]
+        );
         let start = listener.world_ms;
         listener.advance_vistas(start + view.duration_ms).unwrap();
         listener.world_ms = start + 60_000;
@@ -1459,7 +1520,10 @@ mod tests {
         assert!(listener.players.objects().retired(first.camera));
         assert!(listener.players.objects().retired(first.mode));
         assert!(listener.story_pending.is_empty());
-        super::super::tests::send_all(&mut listener);
+        assert_eq!(
+            prompt_methods(&super::super::tests::send_all(&mut listener)),
+            [0]
+        );
         assert!(send(&mut listener, 5, 47, press.span()));
         let second = listener.vista.clone().unwrap();
         assert_ne!(first.camera, second.camera);
@@ -1471,6 +1535,147 @@ mod tests {
         assert!(send(&mut listener, 7, 47, done(second.camera).span()));
         assert!(listener.vista.is_none());
         assert_eq!(listener.story_pending.len(), 1);
+        assert_eq!(
+            prompt_methods(&super::super::tests::send_all(&mut listener)),
+            [0]
+        );
+
+        // Replay in the same visit with the first credit queued, then in flight,
+        // then restored from storage. Each camera gets its own acknowledgement.
+        let mut last_camera = second.camera;
+        let mut frame = 8;
+        for phase in 0..3 {
+            if phase == 1 {
+                let job = listener.take_story().unwrap();
+                assert_eq!(
+                    job.collectible_key(),
+                    Some(crate::persistent::key(&view.id))
+                );
+            } else if phase == 2 {
+                restore_collected(&mut listener, &view.id);
+                listener.collectible_in_flight = None;
+            }
+            assert!(send(&mut listener, frame, 47, press.span()));
+            frame += 1;
+            let camera = listener.vista.as_ref().unwrap().camera;
+            assert_ne!(camera, last_camera);
+            assert_eq!(
+                prompt_methods(&super::super::tests::send_all(&mut listener)),
+                [1]
+            );
+            assert!(send(&mut listener, frame, 47, press.span()));
+            frame += 1;
+            assert_eq!(listener.vista.as_ref().unwrap().camera, camera);
+            // A departure during the last playback must not re-enable a remote prompt.
+            if phase == 2 {
+                let (scene, selector) = listener
+                    .players
+                    .objects()
+                    .scene_endpoint(909, view.volume.serializer)
+                    .unwrap();
+                assert!(send(
+                    &mut listener,
+                    frame,
+                    47,
+                    crossing(scene, selector, participant, 3, 0).span()
+                ));
+                frame += 1;
+            }
+            listener.world_ms += view.duration_ms;
+            listener.advance_vistas(listener.world_ms).unwrap();
+            super::super::tests::send_all(&mut listener);
+            assert!(send(&mut listener, frame, 47, done(camera).span()));
+            frame += 1;
+            assert!(listener.vista.is_none());
+            let methods = prompt_methods(&super::super::tests::send_all(&mut listener));
+            assert_eq!(methods, if phase < 2 { vec![0] } else { vec![] });
+            assert_eq!(listener.story_pending.len(), usize::from(phase == 0));
+            last_camera = camera;
+        }
+        // The synthetic transport has not sent any photos yet. Each successful
+        // acknowledgement produced one, including the three repeat views.
+        assert_eq!(listener.players.objects().iter().filter(|(_, o)| matches!(
+            &o.initial, replication::Initial::Entity {prefix,..} if prefix.asset == view.photo.layout.asset
+        )).count(),4);
+    }
+
+    #[test]
+    fn vista_photo_publishes_its_key_and_waits_for_transmission_before_expiring() {
+        use crate::net::players::test_wire;
+        use nfs_world::replication::{entity, sublevel};
+        let (mut listener, participant, _) = at_drive_boundary();
+        super::super::tests::send_all(&mut listener);
+        let view = fixture_view();
+        let key = crate::persistent::key(&view.id);
+        let mut host = test_wire::session_host();
+        for section in split_scenes(
+            listener.players.objects().snapshot(),
+            nfs_world::application::OUTBOUND_FRAME_BITS - 96,
+        )
+        .unwrap()
+        {
+            host.queue_replication(section).unwrap();
+        }
+        let create = listener
+            .vista_photos
+            .capture(&mut listener.players, &view, participant, key)
+            .unwrap();
+        let records: Vec<_> = create.iter().flat_map(|section| &section.records).collect();
+        let [event, photo] = records.as_slice() else {
+            panic!("event ID followed by photo expected");
+        };
+        let scene = listener
+            .players
+            .objects()
+            .scene(view.photo.event_id.scene_key)
+            .unwrap();
+        assert_eq!(event.id, scene);
+        assert!(
+            matches!(&event.update,replication::Update::SubLevel {fields,..}
+            if fields[view.photo.event_id.serializer] == Some(sublevel::Update::I32Property(Some(key as i32))))
+        );
+        let Some(replication::Initial::Entity { prefix, fields }) = &photo.initial else {
+            panic!("expected photo creation");
+        };
+        assert_eq!(
+            (prefix.asset, prefix.sub_id, prefix.blueprint),
+            (view.photo.layout.asset, view.photo.layout.sub_id, scene)
+        );
+        assert!(matches!(fields[0],entity::Initial::Root{reference,..} if reference==participant));
+        for (field, binding) in fields[1..].iter().zip(&view.photo.layout.fields[1..]) {
+            let Some(nfs_content::events::Binding::Scene {
+                content_key,
+                serializer,
+            }) = binding.binding
+            else {
+                panic!("expected scene binding");
+            };
+            assert!(
+                matches!(field,entity::Initial::RpcReference{reference,target_selector,..}
+                if Some((*reference,*target_selector)) == listener.players.objects().scene_endpoint(content_key,serializer))
+            );
+        }
+        let ghost = photo.id;
+        for section in create {
+            host.queue_replication(section).unwrap();
+        }
+        // Queued for a slow client: admission alone has not started its timer.
+        listener.observe_vista_photos(&host, 1000);
+        listener.advance_vistas(5000).unwrap();
+        assert!(listener.players.objects().get(ghost).is_some());
+        listener.vista_photos.observe(5000, |sent| sent == ghost);
+        listener.vista_photos.observe(5499, |_| true);
+        listener
+            .advance_vistas(5000 + view.photo.hold_ms - 1)
+            .unwrap();
+        assert!(listener.players.objects().get(ghost).is_some());
+        listener.advance_vistas(5000 + view.photo.hold_ms).unwrap();
+        assert!(listener.players.objects().retired(ghost));
+        assert_eq!(listener.pending.back().unwrap().deleted, [ghost]);
+        test_wire::flush(&mut listener, &mut host).unwrap();
+        assert!(listener.pending.is_empty());
+        listener.advance_vistas(10000).unwrap();
+        assert!(listener.pending.is_empty());
     }
 
     #[test]
@@ -1722,6 +1927,23 @@ mod tests {
             .unwrap();
     }
 
+    fn install_collectible_total_scene(listener: &mut PlayerListener) {
+        use nfs_protocol::world::rpc::Serial;
+        use nfs_world::replication::sublevel;
+        let profile =
+            sublevel::Profile::new(false, &[sublevel::Kind::Noop, sublevel::Kind::I32Property])
+                .unwrap();
+        let fields = sublevel::ordinary::unpopulated(&profile).unwrap();
+        let scenes = sublevel::Content::new(vec![(910, profile)]).unwrap();
+        let group =
+            sublevel::ordinary::creation(78, 910, None, Serial::new(0).unwrap(), &fields, &scenes)
+                .unwrap();
+        listener
+            .players
+            .create_scenes(&[78], vec![group], &scenes)
+            .unwrap();
+    }
+
     fn fixture_hud() -> nfs_content::collectibles::Hud {
         use nfs_world::replication::entity::{Kind, creation::Asset};
         nfs_content::collectibles::Hud {
@@ -1747,6 +1969,28 @@ mod tests {
         }
     }
 
+    fn assert_fixture_hud(
+        record: &replication::Record,
+        participant: u16,
+        channel: (u16, u16),
+        collected: bool,
+        count: i32,
+    ) {
+        use nfs_world::replication::entity;
+        let Some(replication::Initial::Entity { prefix, fields }) = &record.initial else {
+            panic!("HUD creation expected");
+        };
+        assert_eq!(prefix.asset, fixture_hud().asset);
+        assert!(
+            matches!(fields[0], entity::Initial::Root{reference,..} if reference == participant)
+        );
+        assert_eq!(fields[1], entity::Initial::BoolProperty(Some(collected)));
+        assert_eq!(fields[2], entity::Initial::I32Property(Some(count)));
+        assert!(
+            matches!(fields[3],entity::Initial::RpcReference{reference,target_selector,..} if (reference,target_selector)==channel)
+        );
+    }
+
     fn donut_query() -> nfs_world::scoring::donut::Configuration {
         nfs_world::scoring::donut::Configuration {
             min_linear_velocity: 3.,
@@ -1760,26 +2004,28 @@ mod tests {
     #[test]
     fn collectible_hud_tracks_its_placed_channel_group_and_committed_profile() {
         use super::super::tests::send;
+        use crate::net::players::test_wire;
         use crate::persistent::key;
-        use nfs_protocol::world::rpc::Serial;
         use nfs_world::replication::{entity, sublevel};
         let (mut listener, participant, _) = at_drive_boundary();
         listener.advance_prologue().unwrap();
         super::super::tests::send_all(&mut listener);
         let (car, bounds) = car_outside_spot(&mut listener, participant);
         listener.world_cars.insert(car, (participant, true));
-        let profile =
-            sublevel::Profile::new(false, &[sublevel::Kind::Noop, sublevel::Kind::I32Property])
-                .unwrap();
-        let fields = sublevel::ordinary::unpopulated(&profile).unwrap();
-        let scenes = sublevel::Content::new(vec![(910, profile)]).unwrap();
-        let group =
-            sublevel::ordinary::creation(78, 910, None, Serial::new(0).unwrap(), &fields, &scenes)
-                .unwrap();
-        listener
-            .players
-            .create_scenes(&[78], vec![group], &scenes)
-            .unwrap();
+        install_collectible_total_scene(&mut listener);
+        let mut host = test_wire::session_host();
+        for section in split_scenes(
+            listener.players.objects().snapshot(),
+            nfs_world::application::OUTBOUND_FRAME_BITS - 96,
+        )
+        .unwrap()
+        {
+            host.queue_replication(section).unwrap();
+        }
+        let mut flush = |listener: &mut PlayerListener| {
+            test_wire::flush(listener, &mut host).unwrap();
+            assert!(listener.pending.is_empty());
+        };
         let mut spot = vista_placement(&fixture_view(), bounds);
         spot.id = "spot".into();
         spot.volume = site(70);
@@ -1827,8 +2073,8 @@ mod tests {
         assert!(listener.collectible_huds.is_empty());
         listener.session_backlog = 0;
         listener.advance_collectible_huds().unwrap();
-        let section = listener.pending.back().unwrap();
-        let [total, hud] = section.records.as_slice() else {
+        let records: Vec<_> = listener.pending.iter().flat_map(|s| &s.records).collect();
+        let [total, hud] = records.as_slice() else {
             panic!("total and HUD expected");
         };
         assert!(
@@ -1840,21 +2086,8 @@ mod tests {
             .objects()
             .scene_endpoint(spot.hud.channel.scene_key, spot.hud.channel.serializer)
             .unwrap();
-        let initial = |record: &replication::Record, collected, count| {
-            let Some(replication::Initial::Entity { prefix, fields }) = &record.initial else {
-                panic!("HUD creation expected");
-            };
-            assert_eq!(prefix.asset, spot.hud.asset);
-            assert!(
-                matches!(fields[0], entity::Initial::Root{reference,..} if reference == participant)
-            );
-            assert_eq!(fields[1], entity::Initial::BoolProperty(Some(collected)));
-            assert_eq!(fields[2], entity::Initial::I32Property(Some(count)));
-            assert!(
-                matches!(fields[3],entity::Initial::RpcReference{reference,target_selector,..} if (reference,target_selector)==channel)
-            );
-        };
-        initial(hud, false, 1);
+        assert_fixture_hud(hud, participant, channel, false, 1);
+        flush(&mut listener);
         save(&mut listener, "spot");
         listener.advance_collectible_huds().unwrap();
         let delta = &listener.pending.back().unwrap().records[0];
@@ -1862,20 +2095,122 @@ mod tests {
         assert!(
             matches!(&delta.update,replication::Update::Entity{fields,..} if fields[1]==Some(entity::Update::BoolProperty(Some(true))) && fields[2]==Some(entity::Update::I32Property(Some(2))))
         );
-        let n = listener.pending.len();
+        flush(&mut listener);
         listener.advance_collectible_huds().unwrap();
-        assert_eq!(listener.pending.len(), n);
+        assert!(listener.pending.is_empty());
         cross(&mut listener, 2, 3);
         listener.advance_collectible_huds().unwrap();
         assert_eq!(listener.pending.back().unwrap().deleted, vec![ghost]);
+        flush(&mut listener);
         cross(&mut listener, 3, 2);
         listener.advance_collectible_huds().unwrap();
-        initial(
-            listener.pending.back().unwrap().records.last().unwrap(),
-            true,
-            2,
-        );
+        let records: Vec<_> = listener.pending.iter().flat_map(|s| &s.records).collect();
+        let [hud] = records.as_slice() else {
+            panic!("only the HUD should be created on re-entry");
+        };
+        assert_fixture_hud(hud, participant, channel, true, 2);
+        flush(&mut listener);
         assert!(listener.story_pending.is_empty());
+    }
+
+    #[test]
+    fn restored_donor_and_donut_show_group_progress_on_each_visit_without_reactivation() {
+        use super::super::tests::{send, send_all};
+        use nfs_world::replication::sublevel;
+        for (donor, total) in [(true, 24u16), (false, 30)] {
+            let (mut listener, participant, _) = at_drive_boundary();
+            listener.advance_prologue().unwrap();
+            send_all(&mut listener);
+            let (car, bounds) = car_outside_spot(&mut listener, participant);
+            listener.world_cars.insert(car, (participant, true));
+            park_car(&mut listener, car, bounds.center);
+            install_collectible_total_scene(&mut listener);
+            let spots = &mut Arc::make_mut(listener.prologue.as_mut().unwrap())
+                .volumes
+                .collectibles;
+            for index in 0..total {
+                let endpoint = |serializer| Site {
+                    scene_key: 909 + u32::from(index),
+                    serializer,
+                };
+                spots.push(nfs_content::collectibles::Placement {
+                    id: format!("fixture_{index}"),
+                    volume: endpoint(70),
+                    collected: endpoint(33),
+                    launcher: endpoint(32),
+                    donor: donor.then_some(nfs_content::collectibles::Donor {
+                        part: [42; 16],
+                        message_hash: 19,
+                    }),
+                    donut: (!donor).then(donut_query),
+                    prompt: donor.then_some(endpoint(31)),
+                    accept: donor.then_some(endpoint(30)),
+                    bounds,
+                    hud: nfs_content::collectibles::Hud {
+                        channel: endpoint(55),
+                        ..fixture_hud()
+                    },
+                });
+            }
+            restore_collected(&mut listener, "fixture_0");
+            let endpoint = |index| {
+                listener
+                    .players
+                    .objects()
+                    .scene_endpoint(909, index)
+                    .unwrap()
+            };
+            let (scene, vol) = endpoint(70);
+            let prompt = endpoint(31);
+            let (target, accept) = endpoint(30);
+            let title_channel = endpoint(55);
+            let mut frame = 1;
+            for (step, method) in [2, 3, 2].into_iter().enumerate() {
+                assert!(send(
+                    &mut listener,
+                    frame,
+                    47,
+                    crossing(scene, vol, participant, method, 0).span()
+                ));
+                frame += 1;
+                listener.advance_collectible_huds().unwrap();
+                if method == 2 {
+                    let records: Vec<_> =
+                        listener.pending.iter().flat_map(|s| &s.records).collect();
+                    if step == 0 {
+                        assert!(records.iter().any(
+                            |r| matches!(&r.update,replication::Update::SubLevel{fields,..}
+                            if fields[1] == Some(sublevel::Update::I32Property(Some(i32::from(total)))))
+                        ));
+                    }
+                    assert_fixture_hud(
+                        records.last().unwrap(),
+                        participant,
+                        title_channel,
+                        true,
+                        1,
+                    );
+                    if donor {
+                        assert!(send(
+                            &mut listener,
+                            frame,
+                            47,
+                            participant_event(target, accept, participant, 0).span()
+                        ));
+                        frame += 1;
+                    }
+                } else {
+                    assert!(listener.collectible_huds.is_empty());
+                }
+                assert!(
+                    !send_all(&mut listener)
+                        .iter()
+                        .any(|rpc| matches!(rpc, HostRpc::GameMode(c)
+                    if (c.target,c.selector) == prompt && c.method == 0))
+                );
+                assert!(listener.story_pending.is_empty());
+            }
+        }
     }
 
     #[test]
@@ -2043,12 +2378,14 @@ mod tests {
 
     #[test]
     fn donor_accept_requires_crossing_its_own_volume_and_queues_its_installed_part() {
-        use super::super::tests::send;
-        let (mut listener, participant, _) = at_drive_boundary();
+        use super::super::tests::{fixture_scene_roles, send, send_all};
+        use crate::progression::{Branch, entities::SceneEndpoint};
+        let (mut listener, participant, filler) = at_drive_boundary();
         listener.advance_prologue().unwrap();
         while !listener.pending_entries.is_empty() {
             listener.entry_sent();
         }
+        listener.roles = Some(fixture_scene_roles(&listener));
         listener.progression = Some(Arc::new(
             crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap(),
         ));
@@ -2056,13 +2393,14 @@ mod tests {
         let part = [42; 16];
         let volume = site(70);
         let accept = site(30);
+        let prompt = site(81);
         Arc::make_mut(listener.prologue.as_mut().unwrap())
             .volumes
             .collectibles
             .push(nfs_content::collectibles::Placement {
                 id: "Donor_Test".into(),
                 volume,
-                prompt: Some(site(31)),
+                prompt: Some(prompt),
                 accept: Some(accept),
                 donor: Some(nfs_content::collectibles::Donor {
                     part,
@@ -2113,13 +2451,90 @@ mod tests {
                 },
             }
         );
-        super::super::tests::send_all(&mut listener);
+        let prompt = listener
+            .players
+            .objects()
+            .scene_endpoint(prompt.scene_key, prompt.serializer)
+            .unwrap();
+        let prompt_methods = |listener: &mut PlayerListener| {
+            send_all(listener)
+                .into_iter()
+                .filter_map(|rpc| match rpc {
+                    HostRpc::GameMode(c) if (c.target, c.selector) == prompt => Some(c.method),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(prompt_methods(&mut listener), [0]);
         let job = listener.take_story().unwrap();
         assert!(send(&mut listener, 7, 47, press.span()));
         assert!(listener.story_pending.is_empty());
         listener.story_failed(&job);
         assert!(send(&mut listener, 8, 47, press.span()));
         assert_eq!(listener.story_pending.len(), 1);
+        assert!(prompt_methods(&mut listener).is_empty());
+        let job = listener.take_story().unwrap();
+
+        // Build the two owned progression roots used by the normal commit callback.
+        let (_, _, snapshot) = crate::progression::tests::local();
+        let before = Arc::new(crate::progression::tests::tables().view(&snapshot).unwrap());
+        let progression = &job.progression;
+        let restored = progression
+            .catalog
+            .restore(&before, progression.settings)
+            .unwrap();
+        for branch in [Branch::Intro, Branch::Main] {
+            let creation = progression
+                .construction
+                .build(
+                    branch,
+                    restored.branch(branch),
+                    participant,
+                    scene,
+                    |_, _| {
+                        Some(SceneEndpoint {
+                            ghost: scene,
+                            selector: 1,
+                        })
+                    },
+                )
+                .unwrap();
+            listener
+                .players
+                .spawn_entities(vec![creation], progression.construction.content())
+                .unwrap();
+        }
+        restore_collected(&mut listener, "Donor_Test");
+        let committed = crate::net::items::story::Committed {
+            loaded: listener.persistent.replace(before).unwrap(),
+            items: Default::default(),
+            notifications: vec![],
+            reward: None,
+        };
+        listener
+            .pending_rpcs
+            .resize(nfs_world::session::MAX_RPC_QUEUE, filler);
+        assert_eq!(
+            listener.story_committed(&job, committed.clone()),
+            Err(replication::Error::Bound)
+        );
+        assert!(!listener.spot_collected("Donor_Test"));
+        listener.pending_rpcs.clear();
+        listener.story_committed(&job, committed.clone()).unwrap();
+        assert!(listener.spot_collected("Donor_Test"));
+        assert_eq!(prompt_methods(&mut listener), [1]);
+        listener.story_committed(&job, committed).unwrap();
+        for (frame, method) in [(9, 3), (10, 2)] {
+            assert!(send(
+                &mut listener,
+                frame,
+                47,
+                crossing(scene, selector, participant, method, 0).span()
+            ));
+        }
+        assert!(send(&mut listener, 11, 47, press.span()));
+        assert!(prompt_methods(&mut listener).is_empty());
+        assert!(listener.story_pending.is_empty());
     }
 
     #[test]

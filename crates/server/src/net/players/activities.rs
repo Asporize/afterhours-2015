@@ -37,6 +37,37 @@ pub(super) struct DonutRun {
     detector: nfs_world::scoring::donut::Node,
 }
 
+pub(super) fn prompt_call(
+    players: &Players,
+    prompt: Site,
+    visible: bool,
+) -> Result<nfs_world::participants::HostRpc, replication::Error> {
+    let world = players.objects();
+    let (scene, selector) = world
+        .scene_endpoint(prompt.scene_key, prompt.serializer)
+        .ok_or(replication::Error::UnknownObject)?;
+    Ok(nfs_world::participants::HostRpc::GameMode(
+        crate::event_logic::call(
+            world,
+            scene,
+            selector,
+            u32::from(!visible),
+            None,
+            nfs_world::game_mode::Arguments::None,
+        )?,
+    ))
+}
+
+pub(super) fn collected(loaded: &crate::persistent::Loaded, spot: u32) -> bool {
+    let key = nfs_services::persistent::key;
+    loaded
+        .tables()
+        .get(&key("CollectiblesTable"))
+        .and_then(|table| table.rows.get(&u64::from(spot)))
+        .and_then(|row| row.get(&key("Collected")))
+        == Some(&nfs_storage::tables::Value::Int(1))
+}
+
 impl PlayerListener {
     /// Advance the placed query only for accepted motion of its participant's car.
     pub(super) fn advance_donut(
@@ -149,13 +180,12 @@ impl PlayerListener {
     }
 
     pub(super) fn spot_collected(&self, id: &str) -> bool {
-        let key = nfs_services::persistent::key;
-        self.persistent
-            .as_ref()
-            .and_then(|state| state.tables().get(&key("CollectiblesTable")))
-            .and_then(|table| table.rows.get(&u64::from(key(&id.to_ascii_lowercase()))))
-            .and_then(|row| row.get(&key("Collected")))
-            == Some(&nfs_storage::tables::Value::Int(1))
+        self.persistent.as_deref().is_some_and(|loaded| {
+            collected(
+                loaded,
+                nfs_services::persistent::key(&id.to_ascii_lowercase()),
+            )
+        })
     }
     /// A client patrol request on an installed `CopSpawnPatrolEntityData`:
     /// consumed with no answer.
@@ -254,6 +284,7 @@ impl PlayerListener {
         players: &Players,
         tutorials: &mut BTreeMap<u16, crate::tutorials::Session>,
         inside: &mut Inside,
+        vista: Option<&super::vista::Playing>,
         responses: &mut Vec<nfs_world::participants::HostRpc>,
         body: BitSpan<'_>,
     ) -> Result<bool, replication::Error> {
@@ -306,25 +337,13 @@ impl PlayerListener {
         {
             let spot = &spots[i];
             tracing::info!(participant, spot=%spot.id, inside=crossing.inside, "collectible volume crossing");
-            if let Some(prompt) = spot.prompt {
-                let collected = self.spot_collected(&spot.id);
-                if !collected && (crossing.inside || previous.is_some_and(|p| p.inside)) {
-                    let world = players.objects();
-                    let (scene, selector) = world
-                        .scene_endpoint(prompt.scene_key, prompt.serializer)
-                        .ok_or(replication::Error::UnknownObject)?;
-                    responses.push(nfs_world::participants::HostRpc::GameMode(
-                        crate::event_logic::call(
-                            world,
-                            scene,
-                            selector,
-                            u32::from(!crossing.inside),
-                            None,
-                            nfs_world::game_mode::Arguments::None,
-                        )?,
-                    ));
-                    tracing::info!(participant, spot=%spot.id, enabled=crossing.inside, "collectible prompt notification staged");
-                }
+            if let Some(prompt) = spot.prompt
+                && (spot.donor.is_none() || !self.spot_collected(&spot.id))
+                && !vista.is_some_and(|v| v.participant == participant && v.prompt == prompt)
+                && (crossing.inside || previous.is_some_and(|p| p.inside))
+            {
+                responses.push(prompt_call(players, prompt, crossing.inside)?);
+                tracing::info!(participant, spot=%spot.id, enabled=crossing.inside, "collectible prompt notification staged");
             }
         }
         tracing::debug!(

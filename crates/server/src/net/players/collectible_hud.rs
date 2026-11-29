@@ -11,7 +11,7 @@ use nfs_content::{
     events::{Binding, discovery::Endpoint},
 };
 use nfs_world::replication::{
-    Error, Update,
+    Error, Record, Update,
     entity::{
         self, Kind,
         creation::{Catalog, Content},
@@ -39,7 +39,7 @@ fn spawn(
     participant: u16,
     progress: Progress,
     total: i32,
-) -> Result<(u16, Section), Error> {
+) -> Result<(u16, Vec<Record>), Error> {
     let scene = players
         .objects()
         .scene(hud.channel.scene_key)
@@ -60,10 +60,8 @@ fn spawn(
     let mut fields = vec![None; profile.kinds().len()];
     *fields.get_mut(hud.total.serializer).ok_or(Error::Bound)? =
         Some(sublevel::Update::I32Property(Some(total)));
-    let mut section = returning::empty_section();
-    section
-        .records
-        .extend(players.change(group, Update::SubLevel { profile, fields })?);
+    let mut records = Vec::with_capacity(2);
+    records.extend(players.change(group, Update::SubLevel { profile, fields })?);
     let codec = Content::new(
         vec![Catalog::new(hud.asset.bundle, &hud.catalog)?],
         vec![(hud.asset, entity::Profile::new(&hud.fields)?)],
@@ -98,8 +96,34 @@ fn spawn(
         .pop()
         .ok_or(Error::Shape)?;
     let ghost = record.id;
-    section.records.push(record);
-    Ok((ghost, section))
+    records.push(record);
+    Ok((ghost, records))
+}
+
+fn update_progress(
+    players: &mut Players,
+    hud: &Hud,
+    ghost: u16,
+    progress: Progress,
+) -> Result<Option<Record>, Error> {
+    let object = players.objects().get(ghost).ok_or(Error::UnknownObject)?;
+    let Update::Entity { binding, .. } = &object.current else {
+        return Err(Error::TypeMismatch);
+    };
+    let fields = hud
+        .fields
+        .iter()
+        .map(|kind| match kind {
+            Kind::BoolProperty => Some(entity::Update::BoolProperty(Some(progress.collected))),
+            Kind::I32Property => Some(entity::Update::I32Property(Some(progress.count))),
+            _ => None,
+        })
+        .collect();
+    let update = Update::Entity {
+        binding: binding.clone(),
+        fields,
+    };
+    players.change(ghost, update)
 }
 
 impl PlayerListener {
@@ -178,58 +202,35 @@ impl PlayerListener {
                 collected: self.spot_collected(&spot.id),
                 count,
             };
-            if let Some(live) = self.collectible_huds.get_mut(&participant) {
-                if progress == live.progress {
-                    live.profile = profile;
-                    continue;
-                }
-                let object = self
-                    .players
-                    .objects()
-                    .get(live.ghost)
-                    .ok_or(Error::UnknownObject)?;
-                let Update::Entity { binding, .. } = &object.current else {
-                    return Err(Error::TypeMismatch);
-                };
-                let fields = spot
-                    .hud
-                    .fields
-                    .iter()
-                    .map(|kind| match kind {
-                        Kind::BoolProperty => {
-                            Some(entity::Update::BoolProperty(Some(progress.collected)))
-                        }
-                        Kind::I32Property => Some(entity::Update::I32Property(Some(count))),
-                        _ => None,
-                    })
-                    .collect();
-                let update = Update::Entity {
-                    binding: binding.clone(),
-                    fields,
-                };
-                if let Some(record) = self.players.change(live.ghost, update)? {
-                    let mut section = returning::empty_section();
-                    section.records.push(record);
-                    self.pending.push_back(section);
-                }
-                live.progress = progress;
+            if let Some(live) = self.collectible_huds.get_mut(&participant)
+                && progress == live.progress
+            {
                 live.profile = profile;
-            } else {
-                let mut players = self.players.clone();
-                let (ghost, section) =
-                    spawn(&mut players, &spot.hud, participant, progress, total)?;
-                self.players = players;
-                self.pending.push_back(section);
-                self.collectible_huds.insert(
-                    participant,
-                    Active {
-                        volume: spot.volume,
-                        ghost,
-                        progress,
-                        profile,
-                    },
-                );
+                continue;
             }
+            let mut players = self.players.clone();
+            let (ghost, records) = match self.collectible_huds.get(&participant) {
+                Some(live) => {
+                    let record = update_progress(&mut players, &spot.hud, live.ghost, progress)?;
+                    (live.ghost, record.into_iter().collect())
+                }
+                None => spawn(&mut players, &spot.hud, participant, progress, total)?,
+            };
+            let sections = split_scenes(records, nfs_world::session::MAX_REPLICATION_FRAME_BITS)?;
+            if sections.len() > MAX_PENDING - self.pending.len() {
+                return Ok(());
+            }
+            self.players = players;
+            self.pending.extend(sections);
+            self.collectible_huds.insert(
+                participant,
+                Active {
+                    volume: spot.volume,
+                    ghost,
+                    progress,
+                    profile,
+                },
+            );
             tracing::info!(participant, spot=%spot.id, collected=progress.collected, count, total, "collectible HUD staged");
             break;
         }

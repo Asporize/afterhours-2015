@@ -274,6 +274,9 @@ impl Content {
                 snapshot
                     .volumes
                     .validate_collectibles(&roster, &installed)?;
+                installation
+                    .borrow_mut()
+                    .validate_vista_photos(&snapshot.volumes.vista_views)?;
                 snapshot.finish(items, vehicles, ai_items)
             },
             || {

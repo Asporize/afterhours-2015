@@ -5,6 +5,9 @@
 use super::{intro::unique, *};
 use crate::events::discovery::Endpoint as SceneEndpoint;
 
+mod photo;
+pub use photo::Photo;
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct View {
     pub id: String,
@@ -13,6 +16,7 @@ pub struct View {
     pub accept: SceneEndpoint,
     pub mode: Layout,
     pub camera: Layout,
+    pub photo: Photo,
     pub managers: [(u32, usize); 3],
     pub sequence_manager: (u32, usize),
     pub state: usize,
@@ -36,10 +40,13 @@ impl View {
         ),
         replication::Error,
     > {
-        if [&self.mode, &self.camera].iter().any(|layout| {
-            layout.fields.len() > replication::entity::MAX_SERIALIZERS
-                || layout.catalog.len() > replication::entity::creation::MAX_TYPES
-        }) {
+        if [&self.mode, &self.camera, &self.photo.layout]
+            .iter()
+            .any(|layout| {
+                layout.fields.len() > replication::entity::MAX_SERIALIZERS
+                    || layout.catalog.len() > replication::entity::creation::MAX_TYPES
+            })
+        {
             return Err(replication::Error::Bound);
         }
         let kinds = |layout: &Layout| layout.fields.iter().map(|f| f.kind).collect::<Vec<_>>();
@@ -72,6 +79,10 @@ impl View {
             vec![
                 (mode.asset, mode_bp.profile().clone()),
                 (camera.asset, camera_bp.profile().clone()),
+                (
+                    self.photo.layout.asset,
+                    replication::entity::Profile::new(&kinds(&self.photo.layout))?,
+                ),
             ],
         )?;
         Ok((mode_bp, camera_bp, content))
@@ -96,6 +107,7 @@ impl View {
                 .get(self.state)
                 .is_some_and(|f| f.kind == Kind::RpcReferences)
             && self.mode.catalog == self.camera.catalog
+            && self.photo.valid(self)
             && self.mode.fields.iter().all(|f| match (f.kind, f.binding) {
                 (Kind::RpcReference, Some(Binding::Scene { serializer, .. })) => {
                     scene_field(serializer)
@@ -116,6 +128,39 @@ impl View {
                 })
             && self.blueprints().is_ok()
     }
+}
+
+fn build_layout(
+    (bundle, catalog, reference): Registry<'_>,
+    blueprint: String,
+    bus_count: u16,
+    sub_id: u32,
+    fields: Vec<FieldSite>,
+    bindings: BTreeMap<Site, Binding>,
+) -> Result<Layout, Error> {
+    Ok(Layout {
+        asset: Asset {
+            bundle,
+            type_id: u16::try_from(reference.class_id).map_err(|_| bad("vista class"))?,
+            local_index: u16::try_from(reference.local_index).map_err(|_| bad("vista ordinal"))?,
+        },
+        blueprint,
+        catalog: catalog.to_vec(),
+        bus_count,
+        sub_id,
+        occurrence: 0,
+        fields: fields
+            .into_iter()
+            .map(|(s, class, kind)| Field {
+                binding: bindings.get(&s).copied(),
+                kind,
+                class,
+                object: s.key.1,
+                asset: s.key.0,
+                mirrors: None,
+            })
+            .collect(),
+    })
 }
 
 impl AssetIndex {
@@ -246,37 +291,25 @@ impl AssetIndex {
             return Err(bad("vista duration range"));
         }
         let duration_ms = (seconds * 1000.).round() as u64;
+        let photo = photo::placed(
+            &mut graph,
+            &mut scenes,
+            &nodes,
+            &launcher.site,
+            &rules,
+            &spot.id,
+        )?;
         let catalog = self.catalog(&scene.name)?;
-        let mut layout = |name: String,
-                          bus_count,
-                          sub_id,
-                          fields: Vec<FieldSite>,
-                          bindings: BTreeMap<Site, Binding>|
-         -> Result<Layout, Error> {
-            let r = self.reference(&scene.name, &name)?;
-            Ok(Layout {
-                asset: Asset {
-                    bundle,
-                    type_id: u16::try_from(r.class_id).map_err(|_| bad("vista class"))?,
-                    local_index: u16::try_from(r.local_index).map_err(|_| bad("vista ordinal"))?,
-                },
-                blueprint: name,
-                catalog: catalog.clone(),
-                bus_count,
+        let mut layout = |name: String, buses, sub_id, fields, bindings| {
+            let reference = self.reference(&scene.name, &name)?;
+            build_layout(
+                (bundle, &catalog, reference),
+                name,
+                buses,
                 sub_id,
-                occurrence: 0,
-                fields: fields
-                    .into_iter()
-                    .map(|(s, class, kind)| Field {
-                        binding: bindings.get(&s).copied(),
-                        kind,
-                        class,
-                        object: s.key.1,
-                        asset: s.key.0,
-                        mirrors: None,
-                    })
-                    .collect(),
-            })
+                fields,
+                bindings,
+            )
         };
         let mode = layout(mode_name, mode_buses, mode_bus, mode_fields, bindings)?;
         let camera = layout(
@@ -286,6 +319,8 @@ impl AssetIndex {
             camera_fields,
             camera_bindings,
         )?;
+        let reference = self.reference(&scene.name, &photo.blueprint)?;
+        let photo = photo.finish((bundle, &catalog, reference))?;
         let finish_events = self
             .network_events(&camera.blueprint)?
             .into_iter()
@@ -302,6 +337,7 @@ impl AssetIndex {
             accept,
             mode,
             camera,
+            photo,
             managers: roots,
             sequence_manager,
             state,

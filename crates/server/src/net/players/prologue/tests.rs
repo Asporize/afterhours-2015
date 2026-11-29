@@ -444,6 +444,7 @@ pub(super) fn setup() -> (PlayerListener, u16, Arc<nfs_world::items::Collection>
         .create_actor(HOST_SELECTOR as u8, persona, participant)
         .unwrap();
     let mut startup = vec![Kind::RpcReferences; 117];
+    startup.push(Kind::I32Property); // Placed Vista photo event ID.
     startup[0] = Kind::Noop;
     let scenes =
         sublevel::Content::new(vec![(909, Profile::new(false, &startup).unwrap())]).unwrap();
@@ -683,6 +684,28 @@ fn intro_teleport_entry_precedes_car_creation_and_the_command_waits_for_readines
     );
     crate::net::players::test_wire::flush(&mut listener, &mut host).unwrap();
 }
+pub(super) fn fixture_scene_roles(listener: &PlayerListener) -> crate::scene_roles::SceneRoles {
+    let layout = &listener.vehicles.as_ref().unwrap().layout;
+    let loading = Asset {
+        bundle: 32,
+        type_id: 10,
+        local_index: 0,
+    };
+    crate::scene_roles::SceneRoles {
+        level: b"test".to_vec(),
+        gameplay: layout.item_scene_key,
+        startup: 909,
+        garage: layout.scene_key,
+        progression: 909,
+        traffic: [0; 10],
+        customization_timer: loading,
+        streaming_gate: loading,
+        spawn_points: None,
+        free_roam: None,
+        bank: None,
+    }
+}
+
 pub(super) fn ready_for_selection(
     with_services: bool,
 ) -> (PlayerListener, u16, Arc<nfs_world::items::Collection>) {
@@ -720,11 +743,8 @@ fn ready_for_selection_with_return_confirmation(
             crate::garage_logic::GarageLogic::from_json(&json).unwrap(),
         ));
     }
-    let load_asset = Asset {
-        bundle: 32,
-        type_id: 10,
-        local_index: 0,
-    };
+    let roles = fixture_scene_roles(&listener);
+    let load_asset = roles.streaming_gate;
     let load = crate::prologue::loading::Loading::new(nfs_content::participant_logic::Layout {
         asset: load_asset,
         catalog: vec![(10, 1)],
@@ -754,19 +774,7 @@ fn ready_for_selection_with_return_confirmation(
     story.loading = Some(load);
     story.selection = Some(story.opening.clone());
     story.selection_program = Some(crate::sequence_content::execution::tests::fixture(false));
-    listener.roles = Some(crate::scene_roles::SceneRoles {
-        level: b"test".to_vec(),
-        gameplay: listener.vehicles.as_ref().unwrap().layout.item_scene_key,
-        startup: 909,
-        garage: listener.vehicles.as_ref().unwrap().layout.scene_key,
-        progression: 909,
-        traffic: [0; 10],
-        customization_timer: load_asset,
-        streaming_gate: load_asset,
-        spawn_points: None,
-        free_roam: None,
-        bank: None,
-    });
+    listener.roles = Some(roles);
     let before = (*items).clone();
     tick_with_normal_presentation(&mut listener).unwrap();
     assert_eq!(

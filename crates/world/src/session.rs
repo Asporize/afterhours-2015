@@ -573,6 +573,11 @@ impl Host {
         (self.replication_sent, self.replication_queue.len())
     }
 
+    /// Whether this host has sent the object's creation and has not sent its deletion.
+    pub fn object_sent(&self, id: u16) -> bool {
+        self.sent_objects.contains(&id)
+    }
+
     /// Published and still queued notifications. A published notification is
     /// not proof of client acceptance; this exposes work waiting at this layer.
     pub fn rpc_progress(&self) -> (usize, usize) {

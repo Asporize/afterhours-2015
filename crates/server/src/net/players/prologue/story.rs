@@ -144,8 +144,28 @@ impl PlayerListener {
             &self.players,
             request.participant,
         )?;
-        // A message is announced once, by the commit that stored it.
         use crate::net::items::story::Action;
+        if let Action::Collectible { spot, .. } = request.action
+            && let Some(part) = spot.part
+            && !activities::collected(before, spot.key)
+            && activities::collected(&committed.loaded, spot.key)
+            && let Some(placement) = self
+                .prologue
+                .iter()
+                .flat_map(|p| &p.volumes.collectibles)
+                .find(|p| {
+                    p.donor.is_some_and(|d| d.part == part)
+                        && nfs_services::persistent::key(&p.id.to_ascii_lowercase()) == spot.key
+                })
+            && self
+                .activity_inside
+                .get(&(request.participant, placement.volume))
+                .is_some_and(|p| p.inside)
+            && let Some(prompt) = placement.prompt
+        {
+            calls.push(activities::prompt_call(&self.players, prompt, false)?);
+        }
+        // A message is announced once, by the commit that stored it.
         let announcement = match request.action {
             Action::Message { hash, manager } => Some((hash, manager)),
             Action::Collectible {
