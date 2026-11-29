@@ -144,7 +144,8 @@ impl WorldVolumes {
             return Err(bad());
         }
         let mut ids = BTreeSet::new();
-        let mut endpoints = BTreeSet::new();
+        let mut endpoints: BTreeSet<_> = self.collectibles.iter().map(|s| s.hud.channel).collect();
+        let mut groups = Vec::new();
         let mut views = self.vista_views.iter();
         for spot in &self.collectibles {
             let &(kind, metadata) = roster.get(&spot.id).ok_or_else(bad)?;
@@ -173,6 +174,25 @@ impl WorldVolumes {
                 }
                 (Kind::Donut, None) => {}
                 _ => return Err(bad()),
+            }
+            // A category shares one scene integer for its total and one
+            // distinct scene notification for the map's collected count.
+            let total = spot.hud.total;
+            let map_count = spot.hud.map_count;
+            if let Some((_, expected)) = groups.iter().find(|(k, _)| *k == kind) {
+                if *expected != (total, map_count) {
+                    return Err(bad());
+                }
+            } else {
+                if total.scene_key != map_count.scene_key
+                    || [total, map_count].into_iter().any(|endpoint| {
+                        endpoint.serializer >= nfs_world::replication::sublevel::MAX_SERIALIZERS
+                            || !endpoints.insert(endpoint)
+                    })
+                {
+                    return Err(bad());
+                }
+                groups.push((kind, (total, map_count)));
             }
             for endpoint in [spot.volume, spot.launcher, spot.collected]
                 .into_iter()

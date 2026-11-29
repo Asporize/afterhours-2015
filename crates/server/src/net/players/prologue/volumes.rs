@@ -557,6 +557,7 @@ mod tests {
     use nfs_protocol::world::rpc::{Envelope, Limits, RouteProfile};
     use std::sync::Arc;
 
+    mod map_counts;
     mod urbex;
 
     fn site(serializer: usize) -> Site {
@@ -1862,7 +1863,7 @@ mod tests {
             prompt: None,
             accept: None,
             bounds: test_bounds([0.; 3]),
-            hud: fixture_hud(),
+            hud: fixture_hud_group(912),
             donut: Some(donut_query()),
         };
         let vista = vista_placement(&view, test_bounds([0.; 3]));
@@ -1874,7 +1875,7 @@ mod tests {
             prompt: Some(site(index + 3)),
             accept: Some(site(index + 4)),
             bounds: test_bounds([0.; 3]),
-            hud: fixture_hud(),
+            hud: fixture_hud_group(911),
             donut: None,
             donor: Some(nfs_content::collectibles::Donor {
                 part: [2; 16],
@@ -1920,6 +1921,12 @@ mod tests {
             decoded.validate_collectibles(&roster, &installed)
         };
         assert!(load(&volumes).is_ok());
+        let mut missing_map_count = serde_json::to_value(&volumes).unwrap();
+        missing_map_count["collectibles"][0]["hud"]
+            .as_object_mut()
+            .unwrap()
+            .remove("map_count");
+        assert!(serde_json::from_value::<WorldVolumes>(missing_map_count).is_err());
         let invalid: &[fn(&mut WorldVolumes)] = &[
             |v| v.collectibles.swap(0, 1),
             |v| {
@@ -1937,6 +1944,7 @@ mod tests {
             |v| v.collectibles[1].bounds.center[0] += 5.,
             |v| v.collectibles[0].hud.channel = site(79),
             |v| v.collectibles[0].hud.total = site(79),
+            |v| v.collectibles[0].hud.map_count.serializer += 1,
             |v| v.vista_views.clear(),
             |v| v.vista_views[0].kind = Kind::Urbex,
             |v| v.vista_views[0].accept = site(77),
@@ -1953,6 +1961,31 @@ mod tests {
             let mut copy = volumes.clone();
             mutate(&mut copy);
             assert!(load(&copy).is_err());
+        }
+        // Also reject structurally inconsistent group roles, independently of
+        // the cache's equality check against the installation.
+        let invalid_groups: &[fn(&mut WorldVolumes)] = &[
+            |v| v.collectibles[0].hud.map_count = v.collectibles[0].hud.total,
+            |v| v.collectibles[0].hud.map_count.scene_key += 1,
+            |v| {
+                v.collectibles[0].hud.map_count.serializer =
+                    nfs_world::replication::sublevel::MAX_SERIALIZERS;
+            },
+            |v| v.collectibles[1].hud.channel = v.collectibles[0].hud.map_count,
+            |v| v.collectibles[0].hud = v.collectibles[1].hud.clone(),
+            |v| v.collectibles[3].hud.map_count.serializer += 1,
+            |v| {
+                v.collectibles[0].hud.total.scene_key = 909;
+                v.collectibles[0].hud.map_count = v.collectibles[2].collected;
+            },
+        ];
+        for mutate in invalid_groups {
+            let mut copy = volumes.clone();
+            mutate(&mut copy);
+            assert!(
+                copy.validate_collectibles(&roster, &copy.collectibles)
+                    .is_err()
+            );
         }
     }
 
@@ -2003,6 +2036,12 @@ mod tests {
         assert!(
             mixed
                 .validate_collectibles(&mixed_roster, &installed)
+                .is_err()
+        );
+        mixed.collectibles[1].hud = fixture_hud_group(911);
+        assert!(
+            mixed
+                .validate_collectibles(&mixed_roster, &mixed.collectibles)
                 .is_ok()
         );
         let (first, second) = volumes.vista_views.split_at_mut(1);
@@ -2112,23 +2151,43 @@ mod tests {
     }
 
     fn install_collectible_total_scene(listener: &mut PlayerListener) {
+        install_collectible_group_scene(listener, 910, 78);
+    }
+
+    fn install_collectible_group_scene(listener: &mut PlayerListener, key: u32, level: u16) {
         use nfs_protocol::world::rpc::Serial;
         use nfs_world::replication::sublevel;
-        let profile =
-            sublevel::Profile::new(false, &[sublevel::Kind::Noop, sublevel::Kind::I32Property])
-                .unwrap();
+        let profile = sublevel::Profile::new(
+            false,
+            &[
+                sublevel::Kind::Noop,
+                sublevel::Kind::I32Property,
+                sublevel::Kind::Rpc,
+            ],
+        )
+        .unwrap();
         let fields = sublevel::ordinary::unpopulated(&profile).unwrap();
-        let scenes = sublevel::Content::new(vec![(910, profile)]).unwrap();
-        let group =
-            sublevel::ordinary::creation(78, 910, None, Serial::new(0).unwrap(), &fields, &scenes)
-                .unwrap();
+        let scenes = sublevel::Content::new(vec![(key, profile)]).unwrap();
+        let group = sublevel::ordinary::creation(
+            level,
+            key,
+            None,
+            Serial::new(0).unwrap(),
+            &fields,
+            &scenes,
+        )
+        .unwrap();
         listener
             .players
-            .create_scenes(&[78], vec![group], &scenes)
+            .create_scenes(&[level], vec![group], &scenes)
             .unwrap();
     }
 
     fn fixture_hud() -> nfs_content::collectibles::Hud {
+        fixture_hud_group(910)
+    }
+
+    fn fixture_hud_group(scene_key: u32) -> nfs_content::collectibles::Hud {
         use nfs_world::replication::entity::{Kind, creation::Asset};
         nfs_content::collectibles::Hud {
             asset: Asset {
@@ -2147,8 +2206,12 @@ mod tests {
             ],
             channel: site(55),
             total: Site {
-                scene_key: 910,
+                scene_key,
                 serializer: 1,
+            },
+            map_count: Site {
+                scene_key,
+                serializer: 2,
             },
         }
     }
@@ -2219,7 +2282,7 @@ mod tests {
         let mut donor = spot.clone();
         donor.id = "different_group".into();
         donor.volume = site(72);
-        donor.hud.total.scene_key = 911;
+        donor.hud = fixture_hud_group(911);
         let spots = &mut Arc::make_mut(listener.prologue.as_mut().unwrap())
             .volumes
             .collectibles;

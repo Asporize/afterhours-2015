@@ -224,12 +224,13 @@ impl PlayerListener {
             {
                 continue;
             }
-            let mut total = 0;
-            let mut count = 0;
-            for member in spots.iter().filter(|s| s.hud.total == spot.hud.total) {
-                total += 1;
-                count += i32::from(self.spot_collected(&member.id));
-            }
+            let group = self
+                .collectible_map
+                .refresh(loaded, spots)
+                .get(&spot.hud.map_count)
+                .ok_or(Error::Shape)?;
+            let count = group.collected as i32;
+            let total = group.total as i32;
             let progress = Progress { collected, count };
             if let Some(live) = self.collectible_huds.get_mut(&participant)
                 && progress == live.progress

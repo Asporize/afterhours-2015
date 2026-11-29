@@ -659,8 +659,14 @@ the spot and check for the flash while its camera is still playing. The panel
 should show one more spot collected out of ten. Activate it again while
 parked, then visit a second spot. Only the new spot should advance the Urbex
 count. Restart the game and server with the same profile and verify both spots
-in My NFS. On the phone map, select Collectibles and check the collected
-locations again after driving away and after restarting.
+in My NFS.
+
+On the phone map, select Collectibles and highlight a collected location.
+The number beside its name should match the saved count for its category.
+The totals are 30 vistas, 10 Urbex spots, 24 donor cars and 30 donut spots.
+Check from outside the spot. Collect another spot of the same type and
+select the original marker again. Its count should increase by one and
+remain at that value after restarting the game and server with the same profile.
 
 Donor cars use the same entry and position checks for the location panel
 and the pickup button. An uncollected donor offers its part. An accepted

@@ -72,7 +72,7 @@ fn urbex_presents_both_panels_replays_each_placed_camera_and_restores_its_own_gr
         let mut other = vista_placement(&fixture_view(), bounds);
         other.id = "other_vista".into();
         other.volume = site(72);
-        other.hud.total.scene_key = 911;
+        other.hud = fixture_hud_group(911);
         let volumes = &mut Arc::make_mut(listener.prologue.as_mut().unwrap()).volumes;
         for (view, spot) in &views {
             volumes.vista_views.push(view.clone());

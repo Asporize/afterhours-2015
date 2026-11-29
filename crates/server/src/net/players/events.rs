@@ -566,6 +566,7 @@ impl PlayerListener {
         self.advance_world_volumes(now_ms)?;
         self.advance_mode_notifications()?;
         self.advance_vistas(now_ms)?;
+        self.advance_collectible_map_counts()?;
         self.advance_collectible_huds()?;
         let Some(catalog) = self.events.clone() else {
             return Ok(());
