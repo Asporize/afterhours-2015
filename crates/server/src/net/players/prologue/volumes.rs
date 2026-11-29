@@ -438,25 +438,31 @@ fn encode_change(players: &Players, change: &Change) -> Result<HostRpc, replicat
 impl PlayerListener {
     /// The session accepted the front queued RPC. Every notification passes
     /// here once, whichever producer queued it.
-    pub(in crate::net) fn rpc_sent(&mut self) {
+    pub(in crate::net) fn rpc_sent(&mut self, (published, queued): (usize, usize)) {
         let Some(sent) = self.pending_rpcs.pop_front() else {
             return;
         };
         if let Some(vista) = &mut self.vista {
-            vista.sent(sent, self.world_ms);
+            vista.admitted(
+                sent,
+                vista::Publication::Rpc(published.saturating_add(queued)),
+            );
         }
         self.world_volumes
             .observe(&self.participants, &[sent], self.pending_rpcs.iter());
     }
 
     /// The session accepted the front transition entry with its calls.
-    pub(in crate::net) fn entry_sent(&mut self) {
+    pub(in crate::net) fn entry_sent(&mut self, (published, queued): (usize, usize)) {
         let Some((_, calls)) = self.pending_entries.pop_front() else {
             return;
         };
         if let Some(vista) = &mut self.vista {
             for &call in &calls {
-                vista.sent(call, self.world_ms);
+                vista.admitted(
+                    call,
+                    vista::Publication::Entry(published.saturating_add(queued)),
+                );
             }
         }
         self.world_volumes
@@ -859,7 +865,7 @@ mod tests {
     fn observe(listener: &mut PlayerListener, calls: Vec<HostRpc>) {
         listener.pending_rpcs.extend(calls);
         while !listener.pending_rpcs.is_empty() {
-            listener.rpc_sent();
+            listener.rpc_sent((0, 1));
         }
     }
 
@@ -1224,7 +1230,7 @@ mod tests {
         let (mut listener, participant, _) = at_drive_boundary();
         listener.advance_prologue().unwrap();
         while !listener.pending_entries.is_empty() {
-            listener.entry_sent();
+            listener.entry_sent((0, 1));
         }
         let volume = site(70);
         let prompt = site(31);
@@ -1396,40 +1402,49 @@ mod tests {
             managers: [(909, 1), (909, 2), (909, 3)],
             sequence_manager: (909, 4),
             state: 1,
-            duration_ms: 100,
+            duration_ms: 2000,
             finish_events: vec![(1, 2)],
         }
     }
 
-    #[test]
-    fn vista_spawns_the_bound_camera_and_stops_it_once_at_its_deadline() {
-        let (mut listener, participant, _) = at_drive_boundary();
-        let view = fixture_view();
-        let (mut active, records) = crate::net::players::vista::start(
-            &mut listener.players,
-            &view,
-            0,
-            site(31),
-            participant,
-            200,
-        )
-        .unwrap();
-        assert_eq!(records.len(), 2);
-        assert_eq!((active.mode, active.camera), (records[0].id, records[1].id));
-        let mut calls = vec![];
-        active
-            .stop_due(&view, &listener.players, 299, &mut calls)
-            .unwrap();
-        assert!(calls.is_empty());
-        active
-            .stop_due(&view, &listener.players, 300, &mut calls)
-            .unwrap();
-        active
-            .stop_due(&view, &listener.players, 301, &mut calls)
-            .unwrap();
-        assert!(
-            matches!(calls.as_slice(),[HostRpc::Event(f), HostRpc::SequenceStop(s)] if f.target.ghost==active.camera && s.sequence==active.camera)
+    fn publish_vista(listener: &mut PlayerListener) {
+        listener
+            .vista
+            .as_mut()
+            .unwrap()
+            .observe_sent(listener.world_ms, |_| true, 1, 1);
+    }
+
+    fn play_to_stop(listener: &mut PlayerListener, view: &nfs_content::events::vista::View) -> u16 {
+        super::super::tests::send_all(listener);
+        publish_vista(listener);
+        listener.world_ms += view.duration_ms - view.photo.hold_ms;
+        listener.advance_vistas(listener.world_ms).unwrap();
+        let photos: Vec<_> = listener.pending.iter().flat_map(|s| &s.records).filter_map(|r| {
+            matches!(&r.initial, Some(replication::Initial::Entity { prefix, .. }) if prefix.asset == view.photo.layout.asset).then_some(r.id)
+        }).collect();
+        let [photo] = photos.as_slice() else {
+            panic!("one photo per playing camera");
+        };
+        super::super::tests::send_all(listener);
+        publish_vista(listener);
+        listener.world_ms += view.photo.hold_ms;
+        listener.advance_vistas(listener.world_ms).unwrap();
+        assert!(listener.players.objects().retired(*photo));
+        *photo
+    }
+
+    fn publish_vista_stop(listener: &mut PlayerListener) {
+        let camera = listener.vista.as_ref().unwrap().camera;
+        let calls = super::super::tests::send_all(listener);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| matches!(call, HostRpc::SequenceStop(s) if s.sequence == camera))
+                .count(),
+            1
         );
+        publish_vista(listener);
     }
 
     #[test]
@@ -1487,12 +1502,12 @@ mod tests {
             prompt_methods(&super::super::tests::send_all(&mut listener)),
             [0, 1]
         );
-        let start = listener.world_ms;
-        listener.advance_vistas(start + view.duration_ms).unwrap();
-        listener.world_ms = start + 60_000;
+        let mut photos = BTreeSet::new();
+        assert!(photos.insert(play_to_stop(&mut listener, &view)));
+        listener.world_ms += 60_000;
         listener.advance_vistas(listener.world_ms).unwrap();
         assert!(listener.vista.is_some(), "unsent stop must not expire");
-        super::super::tests::send_all(&mut listener);
+        publish_vista_stop(&mut listener);
         let until = listener.world_ms + crate::net::players::vista::ACK_TIMEOUT_MS;
         listener.advance_vistas(until - 1).unwrap();
         assert!(listener.vista.is_some());
@@ -1529,9 +1544,8 @@ mod tests {
         assert_ne!(first.camera, second.camera);
         assert!(send(&mut listener, 6, 47, done(first.camera).span()));
         assert!(listener.story_pending.is_empty());
-        listener.world_ms += view.duration_ms;
-        listener.advance_vistas(listener.world_ms).unwrap();
-        super::super::tests::send_all(&mut listener);
+        assert!(photos.insert(play_to_stop(&mut listener, &view)));
+        publish_vista_stop(&mut listener);
         assert!(send(&mut listener, 7, 47, done(second.camera).span()));
         assert!(listener.vista.is_none());
         assert_eq!(listener.story_pending.len(), 1);
@@ -1581,9 +1595,8 @@ mod tests {
                 ));
                 frame += 1;
             }
-            listener.world_ms += view.duration_ms;
-            listener.advance_vistas(listener.world_ms).unwrap();
-            super::super::tests::send_all(&mut listener);
+            assert!(photos.insert(play_to_stop(&mut listener, &view)));
+            publish_vista_stop(&mut listener);
             assert!(send(&mut listener, frame, 47, done(camera).span()));
             frame += 1;
             assert!(listener.vista.is_none());
@@ -1592,15 +1605,17 @@ mod tests {
             assert_eq!(listener.story_pending.len(), usize::from(phase == 0));
             last_camera = camera;
         }
-        // The synthetic transport has not sent any photos yet. Each successful
-        // acknowledgement produced one, including the three repeat views.
-        assert_eq!(listener.players.objects().iter().filter(|(_, o)| matches!(
-            &o.initial, replication::Initial::Entity {prefix,..} if prefix.asset == view.photo.layout.asset
-        )).count(),4);
+        // The expired acknowledgement also showed a photo, but awarded nothing.
+        assert_eq!(photos.len(), 5);
+        assert!(
+            photos
+                .into_iter()
+                .all(|ghost| listener.players.objects().retired(ghost))
+        );
     }
 
     #[test]
-    fn vista_photo_publishes_its_key_and_waits_for_transmission_before_expiring() {
+    fn vista_camera_keeps_playing_through_photo_publication_before_the_stop_and_ack() {
         use crate::net::players::test_wire;
         use nfs_world::replication::{entity, sublevel};
         let (mut listener, participant, _) = at_drive_boundary();
@@ -1616,11 +1631,81 @@ mod tests {
         {
             host.queue_replication(section).unwrap();
         }
-        let create = listener
-            .vista_photos
-            .capture(&mut listener.players, &view, participant, key)
+        let (active, created) = crate::net::players::vista::start(
+            &mut listener.players,
+            &view,
+            0,
+            site(31),
+            participant,
+            0,
+        )
+        .unwrap();
+        let camera = active.camera;
+        assert_eq!(created.len(), 2);
+        assert_eq!((created[0].id, created[1].id), (active.mode, camera));
+        let (scene, selector) = listener
+            .players
+            .objects()
+            .scene_endpoint(909, view.launcher.serializer)
             .unwrap();
-        let records: Vec<_> = create.iter().flat_map(|section| &section.records).collect();
+        let launch = HostRpc::GameMode(
+            crate::event_logic::call(
+                listener.players.objects(),
+                scene,
+                selector,
+                4,
+                Some(active.mode),
+                Arguments::None,
+            )
+            .unwrap(),
+        );
+        listener.vista = Some(active);
+        Arc::make_mut(listener.prologue.as_mut().unwrap())
+            .volumes
+            .vista_views
+            .push(view.clone());
+        listener
+            .pending
+            .extend(split_scenes(created, nfs_world::session::MAX_REPLICATION_FRAME_BITS).unwrap());
+        // Exercise a launch queued as an entry behind other world transitions.
+        listener.queue_entries([(returning::empty_section(), vec![launch])]);
+        test_wire::flush(&mut listener, &mut host).unwrap();
+        let launch_entry = host.replication_progress().1;
+        let start = 80_000;
+        listener.observe_vista_publication(&host, 1);
+        listener
+            .vista
+            .as_mut()
+            .unwrap()
+            .observe_sent(1000, |_| true, 0, launch_entry - 1);
+        listener
+            .vista
+            .as_mut()
+            .unwrap()
+            .observe_sent(2000, |_| false, 0, launch_entry);
+        listener.advance_vistas(start).unwrap();
+        assert!(listener.pending.is_empty() && listener.pending_rpcs.is_empty());
+        listener
+            .vista
+            .as_mut()
+            .unwrap()
+            .observe_sent(start, |id| id == camera, 0, launch_entry);
+        let photo_at = start + view.duration_ms - view.photo.hold_ms;
+        listener.advance_vistas(photo_at - 1).unwrap();
+        assert!(listener.pending.is_empty());
+        listener
+            .pending
+            .resize(MAX_PENDING, returning::empty_section());
+        listener.advance_vistas(photo_at).unwrap();
+        listener.pending.clear();
+        listener.advance_vistas(photo_at + 100).unwrap();
+        listener.advance_vistas(photo_at + 101).unwrap();
+        assert!(listener.pending_rpcs.is_empty());
+        let records: Vec<_> = listener
+            .pending
+            .iter()
+            .flat_map(|section| &section.records)
+            .collect();
         let [event, photo] = records.as_slice() else {
             panic!("event ID followed by photo expected");
         };
@@ -1656,26 +1741,58 @@ mod tests {
             );
         }
         let ghost = photo.id;
-        for section in create {
-            host.queue_replication(section).unwrap();
-        }
-        // Queued for a slow client: admission alone has not started its timer.
-        listener.observe_vista_photos(&host, 1000);
-        listener.advance_vistas(5000).unwrap();
+        test_wire::flush(&mut listener, &mut host).unwrap();
+        // A full outgoing window holds both finish events and Stop until the
+        // photograph has actually been published for its entire native hold.
+        let publication = photo_at + 30_000;
+        listener.observe_vista_publication(&host, publication);
+        listener.advance_vistas(publication).unwrap();
+        assert!(listener.pending.is_empty() && listener.pending_rpcs.is_empty());
         assert!(listener.players.objects().get(ghost).is_some());
-        listener.vista_photos.observe(5000, |sent| sent == ghost);
-        listener.vista_photos.observe(5499, |_| true);
+        listener.vista.as_mut().unwrap().observe_sent(
+            publication,
+            |sent| sent == ghost,
+            0,
+            launch_entry,
+        );
         listener
-            .advance_vistas(5000 + view.photo.hold_ms - 1)
+            .advance_vistas(publication + view.photo.hold_ms - 1)
             .unwrap();
+        assert!(listener.pending_rpcs.is_empty());
         assert!(listener.players.objects().get(ghost).is_some());
-        listener.advance_vistas(5000 + view.photo.hold_ms).unwrap();
+        listener
+            .advance_vistas(publication + view.photo.hold_ms)
+            .unwrap();
+        listener
+            .advance_vistas(publication + view.photo.hold_ms + 1)
+            .unwrap();
         assert!(listener.players.objects().retired(ghost));
         assert_eq!(listener.pending.back().unwrap().deleted, [ghost]);
+        assert!(
+            matches!(listener.pending_rpcs.make_contiguous(), [HostRpc::Event(f), HostRpc::SequenceStop(s)] if f.target.ghost == camera && s.sequence == camera)
+        );
         test_wire::flush(&mut listener, &mut host).unwrap();
+        let stop_rpc = host.rpc_progress().1;
+        let stop_sent = publication + 40_000;
+        listener.vista.as_mut().unwrap().observe_sent(
+            stop_sent - 1,
+            |_| true,
+            stop_rpc - 1,
+            usize::MAX,
+        );
+        listener.advance_vistas(stop_sent).unwrap();
+        assert!(listener.vista.as_ref().unwrap().ack_deadline().is_none());
         assert!(listener.pending.is_empty());
-        listener.advance_vistas(10000).unwrap();
-        assert!(listener.pending.is_empty());
+        listener
+            .vista
+            .as_mut()
+            .unwrap()
+            .observe_sent(stop_sent, |_| true, stop_rpc, usize::MAX);
+        assert_eq!(
+            listener.vista.as_ref().unwrap().ack_deadline(),
+            Some(stop_sent + vista::ACK_TIMEOUT_MS)
+        );
+        assert!(listener.story_pending.is_empty());
     }
 
     #[test]
@@ -2383,7 +2500,7 @@ mod tests {
         let (mut listener, participant, filler) = at_drive_boundary();
         listener.advance_prologue().unwrap();
         while !listener.pending_entries.is_empty() {
-            listener.entry_sent();
+            listener.entry_sent((0, 1));
         }
         listener.roles = Some(fixture_scene_roles(&listener));
         listener.progression = Some(Arc::new(

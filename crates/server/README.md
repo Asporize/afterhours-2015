@@ -627,24 +627,27 @@ focus points; it does not establish live driving acceptance.
 The server resolves donut spots, vistas and donor cars from the installation.
 Each vista uses its placed interaction, launcher and camera bindings. Accepting
 the prompt starts the participant's view when their ready car's replicated
-position is inside the installed interaction volume. At the
-end of the authored delay the server sends the camera exit events and stops
-the sequence. The first acknowledged completion queues the account transaction.
+position is inside the installed interaction volume. Once the server sends
+the camera and its launch command, it schedules the photo for the end of the
+view. It allows the installed photo effect to play before sending the camera
+exit events and stopping the sequence. The first acknowledged completion queues
+the account transaction.
 After each acknowledgement a driver still at the spot can start the view
-again. The acknowledgement timeout starts when the reliable session
-queue accepts the stop. After 15 seconds the server releases an unacknowledged
+again. The acknowledgement timeout starts when the server sends the stop.
+After 15 seconds the server releases an unacknowledged
 view and the driver can retry. The upper-right panel reads its
 collected count from the saved profile.
 
 To check in game, stop at Ventura Downtown and accept the prompt. Watch for
-the photo flash and the change from the new trophy label to the collected
-count. While still parked, accept the prompt again. Both views should show
+the photo flash while the camera is still showing the vista, then check that
+the new trophy label changes to the collected count. While still parked,
+accept the prompt again. Both views should show
 the flash, and the count should increase once. Check My NFS > Collectibles
 before and after restarting with the same profile. Repeat at another
 uncollected vista. In the Windows game check, Ventura Bay Downtown
 (`Vista_006`) appeared with a check mark in the Vista Spots collection. The
-client acknowledged the six-second sequence and a separate read of the
-profile database found the collected row. The menu after a full restart
+client acknowledged two views and a separate read of the profile database
+found one collected row. The menu after a full restart
 still needs live confirmation. Earlier Windows sessions also completed
 `Vista_007` and `Vista_008`.
 

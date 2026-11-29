@@ -961,7 +961,7 @@ fn flush_owned(
             break;
         };
         match host.queue_rpc(reply) {
-            Ok(()) => listener.rpc_sent(),
+            Ok(()) => listener.rpc_sent(host.rpc_progress()),
             Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
             Err(error) => {
                 return Err(Refused {
@@ -992,7 +992,7 @@ fn flush_owned(
                         .collect::<Vec<_>>(),
                     "owned entry notifications and replication queued together"
                 );
-                listener.entry_sent();
+                listener.entry_sent(host.replication_progress());
             }
             Err(nfs_world::session::Error::Application(application::Error::Window)) => break,
             Err(error) => {
@@ -1619,7 +1619,7 @@ pub async fn run_world<I: WorldIo>(
         if !io.send(&output.send).await {
             return WorldEnd::Ended;
         }
-        listener.observe_vista_photos(&host, io.now_ms());
+        listener.observe_vista_publication(&host, io.now_ms());
         let send_and_record_ms = send_started.elapsed().as_millis() as u64;
         if (advance_ms + queue_ms + send_and_record_ms >= 100 || receive_or_poll_ms >= 250)
             && delay_reported.is_none_or(|last| io.now_ms().saturating_sub(last) >= 1000)

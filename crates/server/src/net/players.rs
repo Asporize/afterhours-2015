@@ -201,7 +201,6 @@ pub(super) struct PlayerListener {
     /// Last driven-distance sample per participant (position, seconds).
     tutorial_samples: BTreeMap<u16, ([f64; 3], f64)>,
     vista: Option<vista::Playing>,
-    vista_photos: vista::Photos,
     collectible_huds: BTreeMap<u16, collectible_hud::Active>,
     collected_markers: BTreeSet<(u16, u16)>,
     /// Last reported inside value per participant and assigned volume.
@@ -1054,7 +1053,6 @@ impl PlayerListener {
             tutorials: BTreeMap::new(),
             tutorial_samples: BTreeMap::new(),
             vista: None,
-            vista_photos: Default::default(),
             collectible_huds: BTreeMap::new(),
             collected_markers: Default::default(),
             activity_inside: BTreeMap::new(),
@@ -1573,7 +1571,6 @@ impl Listener for PlayerListener {
         licence_reported
             .retain(|&p| players.owns_participant(HOST_SELECTOR as u8, self.persona, p));
         let mut vista = self.vista.clone();
-        let mut vista_photos = self.vista_photos.clone();
         let mut activity_inside = self.activity_inside.clone();
         let mut intro_modes = self.intro_modes.clone();
         let mut intro_movies = self.intro_movies.clone();
@@ -2067,10 +2064,6 @@ impl Listener for PlayerListener {
                             message: None,
                         },
                     });
-                }
-                match vista_photos.capture(&mut players, view, done.participant, key) {
-                    Ok(sections) => deferred_sections.extend(sections),
-                    Err(error) => return self.refuse_rpc(error, body),
                 }
                 match active.resume_prompt(&players, view, &self.world_volumes, &activity_inside) {
                     Ok(prompt) => responses.extend(prompt),
@@ -2804,7 +2797,6 @@ impl Listener for PlayerListener {
                         });
                         tracing::info!(spot=%placement.id, participant, "donor collection requested");
                     } else if vista.is_none()
-                        && vista_photos.has_capacity()
                         && let Some((index, view)) = content
                             .volumes
                             .vista_views
@@ -3651,7 +3643,6 @@ impl Listener for PlayerListener {
         self.licence_reported = licence_reported;
         self.held_alive = held_alive;
         self.vista = vista;
-        self.vista_photos = vista_photos;
         self.activity_inside = activity_inside;
         self.intro_modes = intro_modes;
         self.intro_movies = intro_movies;

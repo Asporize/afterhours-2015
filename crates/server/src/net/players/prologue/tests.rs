@@ -381,12 +381,12 @@ pub(in crate::net::players) fn send_all(listener: &mut PlayerListener) -> Vec<Ho
     listener.pending.clear();
     let mut sent = Vec::new();
     while let Some(&rpc) = listener.pending_rpcs.front() {
-        listener.rpc_sent();
+        listener.rpc_sent((0, 1));
         sent.push(rpc);
     }
     while let Some((_, calls)) = listener.pending_entries.front() {
         sent.extend(calls.iter().copied());
-        listener.entry_sent();
+        listener.entry_sent((0, 1));
     }
     sent
 }

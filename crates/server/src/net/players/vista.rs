@@ -11,7 +11,6 @@ use nfs_world::{
     replication::{Error, Record},
     sequences,
 };
-pub(super) use photo::Photos;
 
 #[derive(Clone, Debug)]
 pub(super) struct Playing {
@@ -23,11 +22,44 @@ pub(super) struct Playing {
     phase: Phase,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Publication {
+    Rpc(usize),
+    Entry(usize),
+}
+
+impl Publication {
+    fn sent(self, rpcs: usize, entries: usize) -> bool {
+        match self {
+            Self::Rpc(position) => rpcs >= position,
+            Self::Entry(position) => entries >= position,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 enum Phase {
-    Viewing { stop_at: u64 },
-    StopQueued,
-    AwaitingAck { deadline: u64 },
+    Starting {
+        launch: Option<Publication>,
+        until_photo_ms: u64,
+    },
+    Viewing {
+        photo_at: u64,
+    },
+    PhotoQueued {
+        ghost: u16,
+        hold_ms: u64,
+    },
+    ShowingPhoto {
+        ghost: u16,
+        stop_at: u64,
+    },
+    Stopping {
+        stop: Option<Publication>,
+    },
+    AwaitingAck {
+        deadline: u64,
+    },
 }
 
 pub(super) fn start(
@@ -95,8 +127,10 @@ pub(super) fn start(
             participant,
             mode,
             camera,
-            phase: Phase::Viewing {
-                stop_at: now.saturating_add(view.duration_ms),
+            phase: Phase::Starting {
+                launch: None,
+                // Fit the photograph's authored hold into the end of the camera delay.
+                until_photo_ms: view.duration_ms.saturating_sub(view.photo.hold_ms),
             },
         },
         records,
@@ -114,14 +148,49 @@ impl Playing {
         }
     }
 
-    pub fn sent(&mut self, rpc: HostRpc, now: u64) {
-        if matches!(self.phase, Phase::StopQueued)
-            && matches!(rpc, HostRpc::SequenceStop(stop) if stop.sequence == self.camera)
-        {
-            self.phase = Phase::AwaitingAck {
-                deadline: now.saturating_add(ACK_TIMEOUT_MS),
-            };
+    pub fn admitted(&mut self, rpc: HostRpc, publication: Publication) {
+        match (&mut self.phase, rpc) {
+            (Phase::Starting { launch, .. }, HostRpc::GameMode(call))
+                if call.method == 4 && call.reference == Some(self.mode) =>
+            {
+                *launch = Some(publication)
+            }
+            (Phase::Stopping { stop }, HostRpc::SequenceStop(call))
+                if call.sequence == self.camera =>
+            {
+                *stop = Some(publication)
+            }
+            _ => {}
         }
+    }
+
+    /// Observe published FIFO positions after the world socket send. A queued
+    /// creation or notification cannot advance the camera or acknowledgement clocks.
+    pub fn observe_sent(
+        &mut self,
+        now: u64,
+        object_sent: impl Fn(u16) -> bool,
+        rpcs: usize,
+        entries: usize,
+    ) {
+        self.phase = match self.phase {
+            Phase::Starting {
+                launch: Some(launch),
+                until_photo_ms,
+            } if launch.sent(rpcs, entries) && object_sent(self.camera) => Phase::Viewing {
+                photo_at: now.saturating_add(until_photo_ms),
+            },
+            Phase::PhotoQueued { ghost, hold_ms } if object_sent(ghost) => Phase::ShowingPhoto {
+                ghost,
+                stop_at: now.saturating_add(hold_ms),
+            },
+            Phase::Stopping { stop: Some(stop) } if stop.sent(rpcs, entries) => {
+                Phase::AwaitingAck {
+                    deadline: now.saturating_add(ACK_TIMEOUT_MS),
+                }
+            }
+            phase => phase,
+        };
     }
 
     /// Pressing consumes the client's prompt. Re-arm it when the camera leaves
@@ -151,18 +220,50 @@ impl Playing {
         Ok(section)
     }
 
-    pub fn stop_due(
+    fn advance(
         &mut self,
         view: &View,
-        players: &Players,
+        players: &mut Players,
         now: u64,
-        responses: &mut Vec<HostRpc>,
+        pending: &mut VecDeque<Section>,
+        responses: &mut VecDeque<HostRpc>,
     ) -> Result<(), Error> {
-        if !matches!(self.phase, Phase::Viewing { stop_at } if now >= stop_at) {
+        if pending.len() >= MAX_PENDING {
             return Ok(());
         }
+        if let Phase::Viewing { photo_at } = self.phase
+            && now >= photo_at
+        {
+            let mut staged = players.clone();
+            let (ghost, sections) = photo::capture(&mut staged, view, self.participant)?;
+            if sections.len() <= MAX_PENDING - pending.len() {
+                *players = staged;
+                pending.extend(sections);
+                self.phase = Phase::PhotoQueued {
+                    ghost,
+                    hold_ms: view.photo.hold_ms,
+                };
+            }
+            return Ok(());
+        }
+        let Phase::ShowingPhoto { ghost, stop_at } = self.phase else {
+            return Ok(());
+        };
+        if now < stop_at
+            || view.finish_events.len()
+                >= nfs_world::session::MAX_RPC_QUEUE.saturating_sub(responses.len())
+        {
+            return Ok(());
+        }
+        let serial =
+            crate::event_logic::call(players.objects(), self.camera, 0, 0, None, Arguments::None)?
+                .serial;
+        let mut section = returning::empty_section();
+        section.deleted.push(ghost);
+        players.remove_entities(&section.deleted)?;
+        pending.push_back(section);
         for &(entity, event) in &view.finish_events {
-            responses.push(HostRpc::Event(nfs_world::logic::Fire {
+            responses.push_back(HostRpc::Event(nfs_world::logic::Fire {
                 target: nfs_world::logic::EntityRef {
                     ghost: self.camera,
                     entity,
@@ -171,14 +272,11 @@ impl Playing {
                 player: None,
             }));
         }
-        let serial =
-            crate::event_logic::call(players.objects(), self.camera, 0, 0, None, Arguments::None)?
-                .serial;
-        responses.push(HostRpc::SequenceStop(sequences::Stop {
+        responses.push_back(HostRpc::SequenceStop(sequences::Stop {
             sequence: self.camera,
             serial,
         }));
-        self.phase = Phase::StopQueued;
+        self.phase = Phase::Stopping { stop: None };
         tracing::info!(
             participant = self.participant,
             camera = self.camera,
@@ -189,15 +287,25 @@ impl Playing {
 }
 
 impl PlayerListener {
+    pub(in crate::net) fn observe_vista_publication(
+        &mut self,
+        host: &nfs_world::session::Host,
+        now_ms: u64,
+    ) {
+        if let Some(playing) = &mut self.vista {
+            playing.observe_sent(
+                now_ms,
+                |id| host.object_sent(id),
+                host.rpc_progress().0,
+                host.replication_progress().0,
+            );
+        }
+    }
+
     /// Restore scene markers from the current committed profile, including on reconnect.
     pub(super) fn advance_vistas(&mut self, now_ms: u64) -> Result<(), Error> {
         if !self.pending_entries.is_empty() {
             return Ok(());
-        }
-        if self.pending.len() < MAX_PENDING
-            && let Some(section) = self.vista_photos.retire_due(&mut self.players, now_ms)?
-        {
-            self.pending.push_back(section);
         }
         let Some(content) = self.prologue.as_ref() else {
             return Ok(());
@@ -228,12 +336,14 @@ impl PlayerListener {
                     tracing::info!(spot=%view.id, "vista acknowledgement timed out");
                     self.vista = None;
                 }
-            } else if view.finish_events.len()
-                < nfs_world::session::MAX_RPC_QUEUE.saturating_sub(self.pending_rpcs.len())
-            {
-                let mut calls = Vec::new();
-                active.stop_due(view, &self.players, now_ms, &mut calls)?;
-                self.pending_rpcs.extend(calls);
+            } else {
+                active.advance(
+                    view,
+                    &mut self.players,
+                    now_ms,
+                    &mut self.pending,
+                    &mut self.pending_rpcs,
+                )?;
             }
         }
         let world = self.players.objects();
