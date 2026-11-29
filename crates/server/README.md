@@ -626,9 +626,11 @@ focus points; it does not establish live driving acceptance.
 
 The server resolves donut spots, vistas, Urbex spots and donor cars from the installation.
 Each Vista and Urbex spot uses its placed interaction, launcher and camera
-bindings. Accepting the prompt starts the view when the participant's ready
-car is inside the installed interaction volume. Once the server sends
-the camera and its launch command, it schedules the photo 3.5 seconds into
+bindings. After the client reports entry, the server enables the location
+panel and interaction button when the centre of the participant's ready car
+enters the installed volume. The driver can move farther into the same zone
+to reach that point. Once the server sends the camera and its launch command,
+it schedules the photo 2 seconds into
 the view, or earlier if a shorter camera sequence needs the time for its
 photo effect. The camera runs for its installed duration and allows the
 effect to finish even if its delivery was delayed. The first acknowledged
@@ -657,12 +659,12 @@ the spot and check for the flash while its camera is still playing. The panel
 should show one more spot collected out of ten. Activate it again while
 parked, then visit a second spot. Only the new spot should advance the Urbex
 count. Restart the game and server with the same profile and verify both spots
-in My NFS.
+in My NFS. On the phone map, select Collectibles and check the collected
+locations again after driving away and after restarting.
 
-At an uncollected donor car, entering its assigned volume enables the collection prompt.
-At pickup the server checks the ready, participant-owned car's replicated
-position against the placed filter's oriented box. An accepted pickup queues
-the installed reward and the collection mark in one account
+Donor cars use the same entry and position checks for the location panel
+and the pickup button. An uncollected donor offers its part. An accepted
+pickup queues the installed reward and the collection mark in one account
 transaction. Repeat presses share the pending pickup until the server finishes
 saving it. To check this in game, collect a donor part, inspect the parts
 inbox in the garage, then revisit the donor after restarting the same profile.

@@ -1231,9 +1231,10 @@ mod tests {
         use super::super::tests::send;
         let (mut listener, participant, _) = at_drive_boundary();
         listener.advance_prologue().unwrap();
-        while !listener.pending_entries.is_empty() {
-            listener.entry_sent((0, 1));
-        }
+        super::super::tests::send_all(&mut listener);
+        let (car, bounds) = car_outside_spot(&mut listener, participant);
+        listener.world_cars.insert(car, (participant, true));
+        install_collectible_total_scene(&mut listener);
         let volume = site(70);
         let prompt = site(31);
         restore_collected(&mut listener, "Vista_Test");
@@ -1245,7 +1246,7 @@ mod tests {
                 volume,
                 prompt: Some(prompt),
                 accept: Some(site(30)),
-                bounds: test_bounds([0.; 3]),
+                bounds,
                 hud: fixture_hud(),
                 donut: None,
                 donor: None,
@@ -1262,28 +1263,56 @@ mod tests {
             .objects()
             .scene_endpoint(prompt.scene_key, prompt.serializer)
             .unwrap();
-        for (frame, method, expected) in [
-            (1, 2, Some(0)),
-            (2, 2, None),
-            (3, 3, Some(1)),
-            (4, 2, Some(0)),
-        ] {
-            let before = listener.pending_rpcs.len();
+        let buttons = |listener: &mut PlayerListener| {
+            listener.advance_collectible_huds().unwrap();
+            super::super::tests::send_all(listener)
+                .into_iter()
+                .filter_map(|rpc| {
+                    let HostRpc::GameMode(c) = rpc else {
+                        return None;
+                    };
+                    ((c.target, c.selector) == (target, index)).then_some(c.method)
+                })
+                .collect::<Vec<_>>()
+        };
+        let cross = |listener: &mut PlayerListener, frame, method| {
             assert!(send(
-                &mut listener,
+                listener,
                 frame,
                 47,
                 crossing(scene, selector, participant, method, 0).span()
             ));
-            assert_eq!(
-                listener.pending_rpcs.len(),
-                before + usize::from(expected.is_some())
-            );
-            if let Some(method) = expected {
-                let (refs, selector, actual) = decoded(*listener.pending_rpcs.back().unwrap());
-                assert_eq!((refs, selector, actual), (vec![target], index, method));
-            }
-        }
+        };
+        cross(&mut listener, 1, 2);
+        assert!(buttons(&mut listener).is_empty());
+        assert!(listener.collectible_huds.is_empty());
+        let edge = [
+            bounds.center[0],
+            bounds.center[1],
+            bounds.center[2] + bounds.half_extents[0] + 1.75,
+        ];
+        park_car(&mut listener, car, edge);
+        assert!(buttons(&mut listener).is_empty());
+        assert!(listener.collectible_huds.is_empty());
+        let just_inside = [
+            edge[0],
+            edge[1],
+            bounds.center[2] + bounds.half_extents[0] - 0.125,
+        ];
+        park_car(&mut listener, car, just_inside);
+        assert_eq!(buttons(&mut listener), [0]);
+        assert!(listener.collectible_huds.contains_key(&participant));
+        cross(&mut listener, 2, 2);
+        assert!(buttons(&mut listener).is_empty());
+        park_car(&mut listener, car, edge);
+        assert_eq!(buttons(&mut listener), [1]);
+        assert!(listener.collectible_huds.is_empty());
+        park_car(&mut listener, car, just_inside);
+        assert_eq!(buttons(&mut listener), [0]);
+        cross(&mut listener, 3, 3);
+        assert_eq!(buttons(&mut listener), [1]);
+        cross(&mut listener, 4, 2);
+        assert_eq!(buttons(&mut listener), [0]);
     }
 
     fn test_bounds(center: [f32; 3]) -> nfs_content::collectibles::Bounds {
@@ -1462,6 +1491,8 @@ mod tests {
         ));
         let (car, bounds) = car_outside_spot(&mut listener, participant);
         listener.world_cars.insert(car, (participant, true));
+        install_collectible_total_scene(&mut listener);
+        restore_collected(&mut listener, "Unrelated");
         let view = fixture_view();
         let volumes = &mut Arc::make_mut(listener.prologue.as_mut().unwrap()).volumes;
         volumes.collectibles.push(vista_placement(&view, bounds));
@@ -1485,7 +1516,14 @@ mod tests {
         let press = participant_event(scene, selector, participant, 0b1010101);
         assert!(send(&mut listener, 2, 47, press.span()));
         assert!(listener.vista.is_none());
-        park_car(&mut listener, car, bounds.center);
+        let edge = [
+            bounds.center[0],
+            bounds.center[1],
+            bounds.center[2] + bounds.half_extents[0] - 0.125,
+        ];
+        park_car(&mut listener, car, edge);
+        listener.advance_collectible_huds().unwrap();
+        let shown = super::super::tests::send_all(&mut listener);
         let oversized = participant_event_with_payload(scene, selector, participant, 0, &[1]);
         assert!(!send(&mut listener, 3, 47, oversized.span()));
         assert!(listener.vista.is_none());
@@ -1501,9 +1539,11 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        assert_eq!(prompt_methods(&shown), [0]);
+        listener.advance_collectible_huds().unwrap();
         assert_eq!(
             prompt_methods(&super::super::tests::send_all(&mut listener)),
-            [0, 1]
+            [1]
         );
         let mut photos = BTreeSet::new();
         assert!(photos.insert(play_to_stop(&mut listener, &view)));
@@ -1538,6 +1578,7 @@ mod tests {
         assert!(listener.players.objects().retired(first.camera));
         assert!(listener.players.objects().retired(first.mode));
         assert!(listener.story_pending.is_empty());
+        listener.advance_collectible_huds().unwrap();
         assert_eq!(
             prompt_methods(&super::super::tests::send_all(&mut listener)),
             [0]
@@ -1545,6 +1586,11 @@ mod tests {
         assert!(send(&mut listener, 5, 47, press.span()));
         let second = listener.vista.clone().unwrap();
         assert_ne!(first.camera, second.camera);
+        listener.advance_collectible_huds().unwrap();
+        assert_eq!(
+            prompt_methods(&super::super::tests::send_all(&mut listener)),
+            [1]
+        );
         assert!(send(&mut listener, 6, 47, done(first.camera).span()));
         assert!(listener.story_pending.is_empty());
         assert!(photos.insert(play_to_stop(&mut listener, &view)));
@@ -1552,6 +1598,7 @@ mod tests {
         assert!(send(&mut listener, 7, 47, done(second.camera).span()));
         assert!(listener.vista.is_none());
         assert_eq!(listener.story_pending.len(), 1);
+        listener.advance_collectible_huds().unwrap();
         assert_eq!(
             prompt_methods(&super::super::tests::send_all(&mut listener)),
             [0]
@@ -1576,6 +1623,7 @@ mod tests {
             frame += 1;
             let camera = listener.vista.as_ref().unwrap().camera;
             assert_ne!(camera, last_camera);
+            listener.advance_collectible_huds().unwrap();
             assert_eq!(
                 prompt_methods(&super::super::tests::send_all(&mut listener)),
                 [1]
@@ -1603,6 +1651,7 @@ mod tests {
             assert!(send(&mut listener, frame, 47, done(camera).span()));
             frame += 1;
             assert!(listener.vista.is_none());
+            listener.advance_collectible_huds().unwrap();
             let methods = prompt_methods(&super::super::tests::send_all(&mut listener));
             assert_eq!(methods, if phase < 2 { vec![0] } else { vec![] });
             assert_eq!(listener.story_pending.len(), usize::from(phase == 0));
@@ -1645,15 +1694,9 @@ mod tests {
         {
             host.queue_replication(section).unwrap();
         }
-        let (active, created) = crate::net::players::vista::start(
-            &mut listener.players,
-            &view,
-            0,
-            site(31),
-            participant,
-            0,
-        )
-        .unwrap();
+        let (active, created) =
+            crate::net::players::vista::start(&mut listener.players, &view, 0, participant, 0)
+                .unwrap();
         let camera = active.camera;
         assert_eq!(created.len(), 2);
         assert_eq!((created[0].id, created[1].id), (active.mode, camera));
@@ -1704,7 +1747,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .observe_sent(start, |id| id == camera, 0, launch_entry);
-        let photo_at = start + 3_500;
+        let photo_at = start + 2_000;
         listener.advance_vistas(photo_at - 1).unwrap();
         assert!(listener.pending.is_empty());
         listener
@@ -2521,7 +2564,7 @@ mod tests {
     fn donor_accept_requires_crossing_its_own_volume_and_queues_its_installed_part() {
         use super::super::tests::{fixture_scene_roles, send, send_all};
         use crate::progression::{Branch, entities::SceneEndpoint};
-        let (mut listener, participant, filler) = at_drive_boundary();
+        let (mut listener, participant, _) = at_drive_boundary();
         listener.advance_prologue().unwrap();
         while !listener.pending_entries.is_empty() {
             listener.entry_sent((0, 1));
@@ -2531,6 +2574,8 @@ mod tests {
             crate::progression::Content::from_json(&crate::progression::tests::combined()).unwrap(),
         ));
         let (car, bounds) = car_outside_spot(&mut listener, participant);
+        install_collectible_total_scene(&mut listener);
+        restore_collected(&mut listener, "Unrelated");
         let part = [42; 16];
         let volume = site(70);
         let accept = site(30);
@@ -2578,7 +2623,13 @@ mod tests {
         listener.world_cars.insert(car, (participant, true));
         assert!(send(&mut listener, 4, 47, press.span()));
         assert!(listener.story_pending.is_empty());
-        park_car(&mut listener, car, bounds.center);
+        let edge = [
+            bounds.center[0],
+            bounds.center[1],
+            bounds.center[2] + bounds.half_extents[0] - 0.125,
+        ];
+        park_car(&mut listener, car, edge);
+        listener.advance_collectible_huds().unwrap();
         assert!(send(&mut listener, 5, 47, press.span()));
         assert!(send(&mut listener, 6, 47, press.span()));
         assert_eq!(listener.story_pending.len(), 1);
@@ -2652,17 +2703,13 @@ mod tests {
             notifications: vec![],
             reward: None,
         };
-        listener
-            .pending_rpcs
-            .resize(nfs_world::session::MAX_RPC_QUEUE, filler);
-        assert_eq!(
-            listener.story_committed(&job, committed.clone()),
-            Err(replication::Error::Bound)
-        );
-        assert!(!listener.spot_collected("Donor_Test"));
-        listener.pending_rpcs.clear();
+        listener.session_backlog = MAX_PENDING;
         listener.story_committed(&job, committed.clone()).unwrap();
         assert!(listener.spot_collected("Donor_Test"));
+        listener.advance_collectible_huds().unwrap();
+        assert!(prompt_methods(&mut listener).is_empty());
+        listener.session_backlog = 0;
+        listener.advance_collectible_huds().unwrap();
         assert_eq!(prompt_methods(&mut listener), [1]);
         listener.story_committed(&job, committed).unwrap();
         for (frame, method) in [(9, 3), (10, 2)] {

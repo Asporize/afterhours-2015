@@ -4,7 +4,7 @@
 
 use super::*;
 mod photo;
-use nfs_content::events::{Binding, discovery::Endpoint, vista::View};
+use nfs_content::events::{Binding, vista::View};
 use nfs_world::{
     game_mode::Arguments,
     participants::HostRpc,
@@ -15,7 +15,6 @@ use nfs_world::{
 #[derive(Clone, Debug)]
 pub(super) struct Playing {
     pub view: usize,
-    pub prompt: Endpoint,
     pub participant: u16,
     pub mode: u16,
     pub camera: u16,
@@ -66,7 +65,6 @@ pub(super) fn start(
     players: &mut Players,
     view: &View,
     index: usize,
-    prompt: Endpoint,
     participant: u16,
     now: u64,
 ) -> Result<(Playing, Vec<Record>), Error> {
@@ -123,7 +121,6 @@ pub(super) fn start(
     Ok((
         Playing {
             view: index,
-            prompt,
             participant,
             mode,
             camera,
@@ -135,7 +132,7 @@ pub(super) fn start(
 
 // The transport already retries reliable calls. Expiry releases the view without awarding it.
 pub(super) const ACK_TIMEOUT_MS: u64 = 15_000;
-const PHOTO_DELAY_MS: u64 = 3_500;
+const PHOTO_DELAY_MS: u64 = 2_000;
 
 impl Playing {
     pub fn ack_deadline(&self) -> Option<u64> {
@@ -199,26 +196,6 @@ impl Playing {
             }
             phase => phase,
         };
-    }
-
-    /// Pressing consumes the client's prompt. Re-arm it when the camera leaves
-    /// if this participant still belongs to the spot and has not driven out.
-    pub fn resume_prompt(
-        &self,
-        players: &Players,
-        view: &View,
-        memberships: &prologue::volumes::State,
-        inside: &activities::Inside,
-    ) -> Result<Option<HostRpc>, Error> {
-        if memberships.member(self.participant, view.volume)
-            && inside
-                .get(&(self.participant, view.volume))
-                .is_some_and(|presence| presence.inside)
-        {
-            Ok(Some(activities::prompt_call(players, self.prompt, true)?))
-        } else {
-            Ok(None)
-        }
     }
 
     pub fn retire(&self, players: &mut Players) -> Result<Section, Error> {
@@ -334,18 +311,8 @@ impl PlayerListener {
                 .ack_deadline()
                 .is_some_and(|deadline| now_ms >= deadline)
             {
-                let prompt = active.resume_prompt(
-                    &self.players,
-                    view,
-                    &self.world_volumes,
-                    &self.activity_inside,
-                )?;
-                if self.pending.len() < MAX_PENDING
-                    && (prompt.is_none()
-                        || self.pending_rpcs.len() < nfs_world::session::MAX_RPC_QUEUE)
-                {
+                if self.pending.len() < MAX_PENDING {
                     let section = active.retire(&mut self.players)?;
-                    self.pending_rpcs.extend(prompt);
                     self.pending.push_back(section);
                     tracing::info!(spot=%view.id, "collectible playback acknowledgement timed out");
                     self.vista = None;

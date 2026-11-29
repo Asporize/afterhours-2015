@@ -112,7 +112,12 @@ fn urbex_presents_both_panels_replays_each_placed_camera_and_restores_its_own_gr
         assert_eq!(listener.collected_markers.contains(&marker), owned);
         send_all(&mut listener);
 
-        park_car(&mut listener, car, spot.bounds.center);
+        let [x, y, z] = spot.bounds.center;
+        park_car(
+            &mut listener,
+            car,
+            [x, y, z + spot.bounds.half_extents[0] - 0.125],
+        );
         assert!(send(
             &mut listener,
             1,
@@ -161,6 +166,7 @@ fn urbex_presents_both_panels_replays_each_placed_camera_and_restores_its_own_gr
         let active = listener.vista.as_ref().unwrap();
         assert_eq!(active.view, index);
         let camera = active.camera;
+        listener.advance_collectible_huds().unwrap();
         assert_eq!(prompt_calls(send_all(&mut listener)), [1]);
         play_to_stop(&mut listener, view);
         publish_vista_stop(&mut listener);
@@ -173,6 +179,7 @@ fn urbex_presents_both_panels_replays_each_placed_camera_and_restores_its_own_gr
         };
         assert!(!send(&mut listener, 4, 47, done(car).span()));
         assert!(send(&mut listener, 4, 47, done(participant).span()));
+        listener.advance_collectible_huds().unwrap();
         assert_eq!(prompt_calls(send_all(&mut listener)), [0]);
         if owned {
             assert!(listener.take_story().is_none());

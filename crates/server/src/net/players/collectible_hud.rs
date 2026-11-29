@@ -29,8 +29,15 @@ struct Progress {
 pub(super) struct Active {
     volume: Endpoint,
     ghost: u16,
+    prompt: Option<Endpoint>,
     progress: Progress,
     profile: std::sync::Weak<crate::persistent::Loaded>,
+}
+
+impl Active {
+    pub(super) fn offers(&self, spot: &nfs_content::collectibles::Placement) -> bool {
+        self.volume == spot.volume && self.prompt.is_some() && self.prompt == spot.prompt
+    }
 }
 
 fn spawn(
@@ -166,6 +173,16 @@ impl PlayerListener {
                 .flatten()
                 .is_none_or(|i| spots[i].volume != live.volume)
             {
+                let hide = live
+                    .prompt
+                    .filter(|p| {
+                        self.players
+                            .objects()
+                            .scene_endpoint(p.scene_key, p.serializer)
+                            .is_some()
+                    })
+                    .map(|p| activities::prompt_call(&self.players, p, false))
+                    .transpose()?;
                 let mut section = returning::empty_section();
                 if self.players.objects().get(live.ghost).is_some() {
                     self.players.remove_entities(&[live.ghost])?;
@@ -173,6 +190,9 @@ impl PlayerListener {
                     self.pending.push_back(section);
                 }
                 self.collectible_huds.remove(&participant);
+                if let Some(call) = hide {
+                    self.queue_entries([(returning::empty_section(), vec![call])]);
+                }
                 return Ok(());
             }
         }
@@ -185,10 +205,22 @@ impl PlayerListener {
                 continue;
             };
             let profile = std::sync::Arc::downgrade(loaded);
+            let collected = self.spot_collected(&spot.id);
+            let prompt = spot.prompt.filter(|_| {
+                (spot.donor.is_none() || !collected)
+                    && !self
+                        .vista
+                        .as_ref()
+                        .is_some_and(|v| v.participant == participant)
+            });
+            let previous = self
+                .collectible_huds
+                .get(&participant)
+                .and_then(|live| live.prompt);
             if self
                 .collectible_huds
                 .get(&participant)
-                .is_some_and(|hud| hud.profile.ptr_eq(&profile))
+                .is_some_and(|hud| hud.profile.ptr_eq(&profile) && hud.prompt == prompt)
             {
                 continue;
             }
@@ -198,12 +230,10 @@ impl PlayerListener {
                 total += 1;
                 count += i32::from(self.spot_collected(&member.id));
             }
-            let progress = Progress {
-                collected: self.spot_collected(&spot.id),
-                count,
-            };
+            let progress = Progress { collected, count };
             if let Some(live) = self.collectible_huds.get_mut(&participant)
                 && progress == live.progress
+                && previous == prompt
             {
                 live.profile = profile;
                 continue;
@@ -220,6 +250,14 @@ impl PlayerListener {
             if sections.len() > MAX_PENDING - self.pending.len() {
                 return Ok(());
             }
+            // The entry follows the panel through the same replication FIFO, even
+            // when creation and prompt cannot fit together in one packet.
+            if prompt != previous
+                && let Some(endpoint) = prompt.or(previous)
+            {
+                let call = activities::prompt_call(&players, endpoint, prompt.is_some())?;
+                self.queue_entries([(returning::empty_section(), vec![call])]);
+            }
             self.players = players;
             self.pending.extend(sections);
             self.collectible_huds.insert(
@@ -227,11 +265,12 @@ impl PlayerListener {
                 Active {
                     volume: spot.volume,
                     ghost,
+                    prompt,
                     progress,
                     profile,
                 },
             );
-            tracing::info!(participant, spot=%spot.id, collected=progress.collected, count, total, "collectible HUD staged");
+            tracing::info!(participant, spot=%spot.id, collected=progress.collected, count, total, button=prompt.is_some(), "collectible HUD staged");
             break;
         }
         Ok(())

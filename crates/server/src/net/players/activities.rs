@@ -284,8 +284,6 @@ impl PlayerListener {
         players: &Players,
         tutorials: &mut BTreeMap<u16, crate::tutorials::Session>,
         inside: &mut Inside,
-        vista: Option<&super::vista::Playing>,
-        responses: &mut Vec<nfs_world::participants::HostRpc>,
         body: BitSpan<'_>,
     ) -> Result<bool, replication::Error> {
         let Some(site) = self.activity_site(players, body) else {
@@ -337,14 +335,6 @@ impl PlayerListener {
         {
             let spot = &spots[i];
             tracing::info!(participant, spot=%spot.id, inside=crossing.inside, "collectible volume crossing");
-            if let Some(prompt) = spot.prompt
-                && (spot.donor.is_none() || !self.spot_collected(&spot.id))
-                && !vista.is_some_and(|v| v.participant == participant && v.prompt == prompt)
-                && (crossing.inside || previous.is_some_and(|p| p.inside))
-            {
-                responses.push(prompt_call(players, prompt, crossing.inside)?);
-                tracing::info!(participant, spot=%spot.id, enabled=crossing.inside, "collectible prompt notification staged");
-            }
         }
         tracing::debug!(
             participant,

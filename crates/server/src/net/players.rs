@@ -2065,10 +2065,6 @@ impl Listener for PlayerListener {
                         },
                     });
                 }
-                match active.resume_prompt(&players, view, &self.world_volumes, &activity_inside) {
-                    Ok(prompt) => responses.extend(prompt),
-                    Err(error) => return self.refuse_rpc(error, body),
-                }
                 match active.retire(&mut players) {
                     Ok(section) => deferred_sections.push(section),
                     Err(error) => return self.refuse_rpc(error, body),
@@ -2748,7 +2744,11 @@ impl Listener for PlayerListener {
                     }
 
                     let key = nfs_services::persistent::key(&placement.id.to_ascii_lowercase());
-                    if !self.world_volumes.member(*participant, placement.volume)
+                    if !self
+                        .collectible_huds
+                        .get(participant)
+                        .is_some_and(|hud| hud.offers(placement))
+                        || !self.world_volumes.member(*participant, placement.volume)
                         || !activity_inside
                             .get(&(*participant, placement.volume))
                             .is_some_and(|v| v.inside)
@@ -2804,14 +2804,10 @@ impl Listener for PlayerListener {
                             .enumerate()
                             .find(|(_, view)| view.volume == placement.volume)
                     {
-                        let Some(prompt) = placement.prompt else {
-                            return self.refuse_rpc(replication::Error::Shape, body);
-                        };
                         let (playing, created) = match vista::start(
                             &mut players,
                             view,
                             index,
-                            prompt,
                             *participant,
                             self.world_ms,
                         ) {
@@ -2835,10 +2831,6 @@ impl Listener for PlayerListener {
                             Ok(c) => c,
                             Err(e) => return self.refuse_rpc(e, body),
                         };
-                        match activities::prompt_call(&players, prompt, false) {
-                            Ok(hide) => responses.push(hide),
-                            Err(e) => return self.refuse_rpc(e, body),
-                        }
                         responses.push(nfs_world::participants::HostRpc::GameMode(launch));
                         tracing::info!(spot=%view.id,kind=?view.kind,participant,mode=playing.mode,camera=playing.camera,"collectible playback started");
                         records.extend(created);
@@ -2851,8 +2843,6 @@ impl Listener for PlayerListener {
                 &players,
                 &mut tutorial_sessions,
                 &mut activity_inside,
-                vista.as_ref(),
-                &mut responses,
                 body,
             ) {
                 Ok(true) => continue,
