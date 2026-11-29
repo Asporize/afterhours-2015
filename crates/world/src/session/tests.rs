@@ -314,7 +314,7 @@ fn dynamic_content_backpressure_preserves_handles_and_rejects_after_close() {
 #[test]
 fn file_deadline_releases_receipt_and_other_connection_is_unchanged() {
     use crate::files::{Completed, sender};
-    let (mut a, _, _, now) = established_with_content();
+    let (mut a, mut client, mut listener, now) = established_with_content();
     let (mut b, _, _, _) = established_with_content();
     let data = Completed {
         name: b"Items".to_vec(),
@@ -322,9 +322,11 @@ fn file_deadline_releases_receipt_and_other_connection_is_unchanged() {
     };
     a.queue_file(4, &data, now).unwrap();
     b.queue_file(5, &data, now).unwrap();
-    a.poll(now + 1);
+    let start = a.poll(now + 1);
     b.poll(now + 1);
-    a.poll(now + 1 + sender::Policy::default().retry_ms);
+    acknowledge_entry(&mut a, &mut client, &mut listener, &start, now + 2, true);
+    a.poll(now + 3);
+    a.poll(now + 3 + sender::Policy::default().retry_ms);
     let ta: Vec<_> = a.files[0].as_ref().unwrap().receipts().collect();
     assert_eq!(ta.len(), 2);
     let tb = b.files[1].as_ref().unwrap().waiting().unwrap();
@@ -529,7 +531,7 @@ fn file_queue_uses_current_receipts_retries_and_cleans_up_on_close() {
         .files
         .each_ref()
         .map(|f| f.as_ref().unwrap().receipts().collect::<Vec<_>>());
-    assert!(tickets.iter().all(|attempts| attempts.len() == 2));
+    assert!(tickets.iter().all(|attempts| attempts.len() == 1));
     assert!(host.cancel_file(4));
     assert!(
         tickets[0]

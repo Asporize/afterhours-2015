@@ -162,12 +162,6 @@ fn urbex_presents_both_panels_replays_each_placed_camera_and_restores_its_own_gr
         assert_eq!(active.view, index);
         let camera = active.camera;
         assert_eq!(prompt_calls(send_all(&mut listener)), [1]);
-        publish_vista(&mut listener);
-        listener.advance_vistas(listener.world_ms + 3_500).unwrap();
-        assert!(
-            listener.pending.is_empty(),
-            "the Vista photo timing leaked into Urbex"
-        );
         play_to_stop(&mut listener, view);
         publish_vista_stop(&mut listener);
         assert!(listener.story_pending.is_empty());

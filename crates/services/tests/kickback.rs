@@ -87,6 +87,89 @@ fn counters_winner_and_empty_gallery_come_from_named_state() {
 }
 
 #[test]
+fn screenshot_upload_gets_a_correlated_error_without_changing_counters() {
+    use nfs_protocol::metadata::{ERR_COMMAND_NOT_FOUND, Fire2Metadata};
+    let account_id = account(1);
+    let state = State::new(account_id, 1, 8, None).unwrap();
+    let mut body = nfs_heat2::Encoder::new(body_limits());
+    body.string([0x92, 0x5c, 0xe3], b"Practice run").unwrap();
+    let body = body.finish().unwrap();
+    assert!(nfs_services::kickback::owns(
+        COMPONENT,
+        BEGIN_SCREENSHOT_UPLOAD
+    ));
+    for correlation in [13, 14] {
+        let request = wire(BEGIN_SCREENSHOT_UPLOAD, 0, correlation, &body);
+        let reply = state.reply(&request, account_id, 42).unwrap();
+        let decoded = nfs_fire2::decode(&reply, Default::default())
+            .unwrap()
+            .unwrap();
+        let f = decoded.frame;
+        assert_eq!(decoded.consumed, reply.len());
+        assert_eq!(
+            (
+                f.fields.routing_a,
+                f.fields.routing_b,
+                f.fields.category,
+                f.fields.correlation
+            ),
+            (COMPONENT, BEGIN_SCREENSHOT_UPLOAD, 3, correlation)
+        );
+        let meta = Fire2Metadata::decode(f.metadata, Default::default()).unwrap();
+        assert_eq!(
+            (meta.context, meta.error_code),
+            (Some(0), Some(ERR_COMMAND_NOT_FOUND))
+        );
+        assert!(f.body.is_empty());
+    }
+    let counters = state
+        .reply(&wire(GET_SCREENSHOT_COUNTERS, 0, 15, &[]), account_id, 42)
+        .unwrap();
+    let counters = frame(&counters);
+    assert_eq!(
+        (counters.fields.category, counters.fields.correlation),
+        (1, 15)
+    );
+    let counters = GetScreenshotCounterResponse::decode(counters.body, body_limits()).unwrap();
+    assert_eq!(
+        (counters.screenshot_count, counters.screenshot_count_max),
+        (Some(1), Some(8))
+    );
+    let gallery = state
+        .reply(
+            &wire(GET_SNAPSHOT_GALLERY_TILES, 0, 16, &[]),
+            account_id,
+            42,
+        )
+        .unwrap();
+    let gallery = frame(&gallery);
+    assert_eq!(
+        (gallery.fields.category, gallery.fields.correlation),
+        (1, 16)
+    );
+    assert!(
+        GetSnapshotGalleryTilesResponse::decode(gallery.body, body_limits())
+            .unwrap()
+            .tile_identifiers
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    assert_eq!(
+        state.reply(
+            &wire(BEGIN_SCREENSHOT_UPLOAD, 0, 17, &[0xff]),
+            account_id,
+            42
+        ),
+        Err(Error::Ineligible)
+    );
+    assert_eq!(
+        state.reply(&wire(BEGIN_SCREENSHOT_UPLOAD, 0, 18, &body), account(2), 42),
+        Err(Error::Identity)
+    );
+}
+
+#[test]
 fn missing_winner_answers_not_found_and_foreign_frames_do_not_answer() {
     let a = account(1);
     let state = State::from_json(&document(a, None), a).unwrap();

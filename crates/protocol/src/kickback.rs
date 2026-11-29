@@ -10,6 +10,8 @@ use std::{collections::BTreeSet, fmt};
 
 pub const COMPONENT: u16 = 2053;
 pub const GET_SCREENSHOT_COUNTERS: u16 = 2;
+/// First control request for uploading a screenshot.
+pub const BEGIN_SCREENSHOT_UPLOAD: u16 = 8;
 pub const GET_LAST_WEEKS_WINNER_DATA: u16 = 17;
 pub const GET_SNAPSHOT_GALLERY_TILES: u16 = 22;
 

@@ -19,19 +19,20 @@ fn loss_rejection_and_obsolete_receipts_preserve_exact_output() {
     let mut r = Receiver::default();
     let start = s.offer(0).unwrap().unwrap();
     s.sent(&start, 1, 0).unwrap();
-    r.receive(&start).unwrap(); // received, but the acknowledgement is lost
+    // A dropped Start is retried as soon as the peer reports the gap.
     assert_eq!(s.offer(999), Ok(None));
+    assert_eq!(s.offer(1000), Ok(None));
+    assert!(s.acknowledge(1, false, 1000).unwrap());
     assert_eq!(s.offer(1000), Ok(Some(start.clone())));
     s.sent(&start, 2, 1000).unwrap();
-    assert_eq!(s.receipts().collect::<Vec<_>>(), [1, 2]);
     r.receive(&start).unwrap();
-    assert!(s.acknowledge(2, false, 1002).unwrap());
-    assert_eq!(s.offer(1002), Ok(None));
-    assert!(s.acknowledge(1, true, 1500).unwrap());
+    assert_eq!(s.offer(2750), Ok(None));
+    assert_eq!(s.receipts().collect::<Vec<_>>(), [2]);
+    assert!(s.acknowledge(2, true, 2751).unwrap());
     assert_eq!(s.receipts().count(), 0);
-    assert!(!s.acknowledge(2, true, 1501).unwrap());
+    assert!(!s.acknowledge(1, true, 2752).unwrap());
     let mut kinds = [0usize; 3];
-    let mut now = 1502;
+    let mut now = 2753;
     while let Some(record) = s.offer(now).unwrap() {
         let wire = record.encode(s.size()).unwrap();
         let (decoded, used) = crate::files::decode(wire.span(), r.size()).unwrap();
@@ -73,10 +74,21 @@ fn deadline_retry_limit_clock_bounds_and_empty_transfer() {
     let start = s.offer(20).unwrap().unwrap();
     assert_eq!(s.sent(&Record::Finish, 1, 20), Err(Error::State));
     s.sent(&start, 1, 20).unwrap();
-    s.sent(&start, 2, 30).unwrap();
-    assert_eq!(s.offer(40), Err(Error::Attempts));
+    assert!(s.acknowledge(1, true, 21).unwrap());
+    let blocks = s.offer(22).unwrap().unwrap();
+    s.sent(&blocks, 1, 22).unwrap();
+    s.sent(&blocks, 2, 32).unwrap();
+    assert_eq!(s.offer(42), Err(Error::Attempts));
     assert_eq!((s.size(), s.waiting()), (None, None));
     assert_eq!(s.receipts().collect::<Vec<_>>(), [1, 2]);
+    let mut rejected = Sender::new(data(1), policy, 0).unwrap();
+    for ticket in 1..=u64::from(policy.max_attempts) {
+        let start = rejected.offer(ticket).unwrap().unwrap();
+        rejected.sent(&start, ticket, ticket).unwrap();
+        assert!(rejected.acknowledge(ticket, false, ticket).unwrap());
+    }
+    assert_eq!(rejected.offer(3), Err(Error::Attempts));
+    assert_eq!(rejected.receipts().count(), 0);
     let mut slow = Sender::<u64>::new(data(1), policy, 0).unwrap();
     assert_eq!(slow.offer(100), Err(Error::Deadline));
     assert_eq!(slow.size(), None);

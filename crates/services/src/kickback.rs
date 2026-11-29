@@ -9,15 +9,15 @@
 //! The counters and the winner tile are named values of a versioned state
 //! document; the gallery is an explicit empty local directory. A document
 //! without a winner tile answers `2053/17` with `KICKBACK_ERR_NOT_FOUND`
-//! rather than inventing a tile. Screenshot uploads, kickback voting and
-//! gallery contents are outside this read-only subset.
+//! rather than inventing a tile. Starting a screenshot upload returns a correlated
+//! command-not-found error because this server provides no screenshot storage.
 use crate::{ContentError, SUPPORTED_BUILD_SHA256};
 use nfs_fire2::{Fields, Frame};
 use nfs_protocol::kickback::{
-    COMPONENT, GET_LAST_WEEKS_WINNER_DATA, GET_SCREENSHOT_COUNTERS, GET_SNAPSHOT_GALLERY_TILES,
-    GetLastWeekWinnerDataRequest, GetScreenshotCounterRequest, GetScreenshotCounterResponse,
-    GetSnapshotGalleryTilesRequest, GetSnapshotGalleryTilesResponse, ScreenshotGalleryDataEx,
-    SnapshotGalleryTiles,
+    BEGIN_SCREENSHOT_UPLOAD, COMPONENT, GET_LAST_WEEKS_WINNER_DATA, GET_SCREENSHOT_COUNTERS,
+    GET_SNAPSHOT_GALLERY_TILES, GetLastWeekWinnerDataRequest, GetScreenshotCounterRequest,
+    GetScreenshotCounterResponse, GetSnapshotGalleryTilesRequest, GetSnapshotGalleryTilesResponse,
+    ScreenshotGalleryDataEx, SnapshotGalleryTiles,
 };
 use nfs_storage::AccountId;
 use serde_json::Value as Json;
@@ -54,7 +54,10 @@ pub fn owns(component: u16, command: u16) -> bool {
     component == COMPONENT
         && matches!(
             command,
-            GET_SCREENSHOT_COUNTERS | GET_LAST_WEEKS_WINNER_DATA | GET_SNAPSHOT_GALLERY_TILES
+            GET_SCREENSHOT_COUNTERS
+                | BEGIN_SCREENSHOT_UPLOAD
+                | GET_LAST_WEEKS_WINNER_DATA
+                | GET_SNAPSHOT_GALLERY_TILES
         )
 }
 
@@ -260,6 +263,11 @@ impl State {
         }
         let limits = body_limits();
         let body = match f.fields.routing_b {
+            BEGIN_SCREENSHOT_UPLOAD => {
+                nfs_heat2::decode(f.body, limits).map_err(|_| Error::Ineligible)?;
+                return crate::error_reply(f.fields, nfs_protocol::metadata::ERR_COMMAND_NOT_FOUND)
+                    .ok_or(Error::Encode);
+            }
             GET_SCREENSHOT_COUNTERS => {
                 GetScreenshotCounterRequest::decode(f.body, limits)
                     .map_err(|_| Error::Ineligible)?;

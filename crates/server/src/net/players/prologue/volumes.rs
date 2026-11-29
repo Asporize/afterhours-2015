@@ -1618,19 +1618,16 @@ mod tests {
     }
 
     #[test]
-    fn vista_camera_keeps_playing_through_photo_publication_before_the_stop_and_ack() {
+    fn vista_and_urbex_cameras_keep_playing_through_photo_publication_before_stop_and_ack() {
         use nfs_content::collectibles::Kind;
-        for publication_delay in [0, 30_000] {
-            check_photo_timing(Kind::Vista, 3_500, publication_delay);
+        for kind in [Kind::Vista, Kind::Urbex] {
+            for publication_delay in [0, 30_000] {
+                check_photo_timing(kind, publication_delay);
+            }
         }
-        check_photo_timing(Kind::Urbex, 5_500, 0);
     }
 
-    fn check_photo_timing(
-        kind: nfs_content::collectibles::Kind,
-        photo_delay: u64,
-        publication_delay: u64,
-    ) {
+    fn check_photo_timing(kind: nfs_content::collectibles::Kind, publication_delay: u64) {
         use crate::net::players::test_wire;
         use nfs_world::replication::{entity, sublevel};
         let (mut listener, participant, _) = at_drive_boundary();
@@ -1707,7 +1704,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .observe_sent(start, |id| id == camera, 0, launch_entry);
-        let photo_at = start + photo_delay;
+        let photo_at = start + 3_500;
         listener.advance_vistas(photo_at - 1).unwrap();
         assert!(listener.pending.is_empty());
         listener

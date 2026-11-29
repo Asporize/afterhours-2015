@@ -141,7 +141,12 @@ impl<T: Copy + Eq> Sender<T> {
     /// retry; socket/window backpressure can leave it pending unchanged.
     pub fn offer(&mut self, now: u64) -> Result<Option<Record>, Error> {
         self.clock(now)?;
-        if self.done() || (!self.receipts.is_empty() && now - self.last_sent < self.policy.retry_ms)
+        // A second Start would open the same receive handler again. Wait for
+        // the peer's history to reject the original before reopening it.
+        // A silent peer is still bounded by the transfer deadline above.
+        if self.done()
+            || (!self.receipts.is_empty()
+                && (self.phase == Phase::Start || now - self.last_sent < self.policy.retry_ms))
         {
             return Ok(None);
         }

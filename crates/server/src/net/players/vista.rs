@@ -135,7 +135,7 @@ pub(super) fn start(
 
 // The transport already retries reliable calls. Expiry releases the view without awarding it.
 pub(super) const ACK_TIMEOUT_MS: u64 = 15_000;
-const VISTA_PHOTO_DELAY_MS: u64 = 3_500;
+const PHOTO_DELAY_MS: u64 = 3_500;
 
 impl Playing {
     pub fn ack_deadline(&self) -> Option<u64> {
@@ -180,10 +180,18 @@ impl Playing {
                 ghost,
                 hold_ms,
                 camera_end,
-            } if object_sent(ghost) => Phase::ShowingPhoto {
-                ghost,
-                stop_at: camera_end.max(now.saturating_add(hold_ms)),
-            },
+            } if object_sent(ghost) => {
+                tracing::info!(
+                    participant = self.participant,
+                    camera = self.camera,
+                    photo = ghost,
+                    "collectible photo trigger sent"
+                );
+                Phase::ShowingPhoto {
+                    ghost,
+                    stop_at: camera_end.max(now.saturating_add(hold_ms)),
+                }
+            }
             Phase::Stopping { stop: Some(stop) } if stop.sent(rpcs, entries) => {
                 Phase::AwaitingAck {
                     deadline: now.saturating_add(ACK_TIMEOUT_MS),
@@ -234,11 +242,7 @@ impl Playing {
         if let Phase::Viewing { started_at } = self.phase {
             // Short views still leave time for their authored photo effect.
             let latest = view.duration_ms.saturating_sub(view.photo.hold_ms);
-            let delay = if view.kind == nfs_content::collectibles::Kind::Vista {
-                VISTA_PHOTO_DELAY_MS.min(latest)
-            } else {
-                latest
-            };
+            let delay = PHOTO_DELAY_MS.min(latest);
             if now < started_at.saturating_add(delay) {
                 return Ok(());
             }
