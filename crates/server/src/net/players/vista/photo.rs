@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A placed Vista's client-owned photograph fires when its creation arrives.
+//! The placed Vista or Urbex photograph fires on the client when its creation arrives.
 use super::*;
 use nfs_world::replication::{Update, sublevel};
 

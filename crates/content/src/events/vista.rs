@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use super::{intro::unique, *};
+use crate::collectibles::Kind as SpotKind;
 use crate::events::discovery::Endpoint as SceneEndpoint;
 
 mod photo;
@@ -11,6 +12,7 @@ pub use photo::Photo;
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct View {
     pub id: String,
+    pub kind: SpotKind,
     pub volume: SceneEndpoint,
     pub launcher: SceneEndpoint,
     pub accept: SceneEndpoint,
@@ -90,7 +92,8 @@ impl View {
 
     pub fn valid(&self) -> bool {
         let scene_field = |i| i < replication::sublevel::MAX_SERIALIZERS;
-        (100..=120_000).contains(&self.duration_ms)
+        self.kind.is_view()
+            && (100..=120_000).contains(&self.duration_ms)
             && self.finish_events.len() <= nfs_world::logic::MAX_EVENTS
             && self
                 .finish_events
@@ -195,6 +198,9 @@ impl AssetIndex {
                     == Some((spot.launcher.scene_key, spot.launcher.serializer))
             })
             .ok_or_else(|| bad("vista launcher"))?;
+        let kind = SpotKind::from_prefab(&launcher.site.key.0)
+            .filter(|k| k.is_view())
+            .ok_or_else(|| bad("unknown view launcher prefab"))?;
         let accept = spot
             .accept
             .ok_or_else(|| bad("missing vista interaction"))?;
@@ -298,6 +304,7 @@ impl AssetIndex {
             &launcher.site,
             &rules,
             &spot.id,
+            kind,
         )?;
         let catalog = self.catalog(&scene.name)?;
         let mut layout = |name: String, buses, sub_id, fields, bindings| {
@@ -332,6 +339,7 @@ impl AssetIndex {
             .collect();
         Ok(View {
             id: spot.id.clone(),
+            kind,
             volume: spot.volume,
             launcher: spot.launcher,
             accept,

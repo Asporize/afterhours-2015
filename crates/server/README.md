@@ -624,14 +624,15 @@ focus points; it does not establish live driving acceptance.
 
 ### Collectible spot and parts inbox checks
 
-The server resolves donut spots, vistas and donor cars from the installation.
+The server resolves donut spots, vistas, Urbex spots and donor cars from the installation.
 Each vista uses its placed interaction, launcher and camera bindings. Accepting
 the prompt starts the participant's view when their ready car's replicated
 position is inside the installed interaction volume. Once the server sends
-the camera and its launch command, it schedules the photo for the end of the
-view. It allows the installed photo effect to play before sending the camera
-exit events and stopping the sequence. The first acknowledged completion queues
-the account transaction.
+the camera and its launch command, it schedules the photo 3.5 seconds into
+the view, or earlier if a shorter camera sequence needs the time for its
+photo effect. The camera runs for its installed duration and allows the
+effect to finish even if its delivery was delayed. The first acknowledged
+completion queues the account transaction.
 After each acknowledgement a driver still at the spot can start the view
 again. The acknowledgement timeout starts when the server sends the stop.
 After 15 seconds the server releases an unacknowledged
@@ -651,6 +652,12 @@ found one collected row. The menu after a full restart
 still needs live confirmation. Earlier Windows sessions also completed
 `Vista_007` and `Vista_008`.
 
+At an Urbex spot, check the location name and interaction prompt. Activate
+the spot and let its camera sequence finish. The panel should show one more
+spot collected out of ten. Activate it again while parked, then visit a
+second spot. Only the new spot should advance the Urbex count. Restart the
+game and server with the same profile and verify both spots in My NFS.
+
 At an uncollected donor car, entering its assigned volume enables the collection prompt.
 At pickup the server checks the ready, participant-owned car's replicated
 position against the placed filter's oriented box. An accepted pickup queues
@@ -662,7 +669,9 @@ The collected donor should show its name and the donor count out of 24. The
 pickup button should disappear and the revisit should award no additional part.
 
 Each placed donor names its own phone message. The server stores it with the
-reward and announces it once on the Underground message manager. Check the
+reward and announces it once on the Underground message manager after the
+client acknowledges the inventory update. A delayed acknowledgement for
+any copy of the current file record advances that transfer once. Check the
 orange New Part Collected! notification and the part description on first pickup.
 
 At a donut spot the server follows the participant's car through one turn in

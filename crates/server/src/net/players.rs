@@ -2073,7 +2073,7 @@ impl Listener for PlayerListener {
                     Ok(section) => deferred_sections.push(section),
                     Err(error) => return self.refuse_rpc(error, body),
                 }
-                tracing::info!(participant=done.participant,spot=%view.id, needs_credit,"vista playback completed");
+                tracing::info!(participant=done.participant,spot=%view.id,kind=?view.kind,needs_credit,"collectible playback completed");
                 vista = None;
                 continue;
             }
@@ -2840,7 +2840,7 @@ impl Listener for PlayerListener {
                             Err(e) => return self.refuse_rpc(e, body),
                         }
                         responses.push(nfs_world::participants::HostRpc::GameMode(launch));
-                        tracing::info!(spot=%view.id,participant,mode=playing.mode,camera=playing.camera,"vista playback started");
+                        tracing::info!(spot=%view.id,kind=?view.kind,participant,mode=playing.mode,camera=playing.camera,"collectible playback started");
                         records.extend(created);
                         vista = Some(playing);
                     }

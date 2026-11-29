@@ -93,7 +93,7 @@ impl WorldVolumes {
         for entry in startup.iter().filter(|e| e.kind == StartupKind::SubLevel) {
             let key = scene_key(&entry.name);
             for binding in index.scene_bindings(&entry.name)? {
-                if binding.class == VOLUME_FILTER && SPOTS[1..4].contains(&binding.asset.as_str()) {
+                if binding.class == VOLUME_FILTER && SPOTS[1..].contains(&binding.asset.as_str()) {
                     collectible_scenes.insert(entry.name.clone());
                 }
                 bindings.push(Binding {
@@ -159,9 +159,10 @@ impl WorldVolumes {
             }
             match (kind, spot.donor) {
                 (Kind::Donor, Some(donor)) if Some(donor.part) == metadata.part => {}
-                (Kind::Vista, None) => {
+                (Kind::Vista | Kind::Urbex, None) => {
                     let view = views.next().ok_or_else(bad)?;
-                    if view.id != spot.id
+                    if view.kind != kind
+                        || view.id != spot.id
                         || view.volume != spot.volume
                         || view.launcher != spot.launcher
                         || Some(view.accept) != spot.accept

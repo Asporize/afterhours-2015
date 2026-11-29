@@ -557,6 +557,8 @@ mod tests {
     use nfs_protocol::world::rpc::{Envelope, Limits, RouteProfile};
     use std::sync::Arc;
 
+    mod urbex;
+
     fn site(serializer: usize) -> Site {
         Site {
             scene_key: 909,
@@ -1354,6 +1356,7 @@ mod tests {
         };
         View {
             id: "test".into(),
+            kind: nfs_content::collectibles::Kind::Vista,
             volume: site(70),
             launcher: site(32),
             accept: site(30),
@@ -1616,11 +1619,25 @@ mod tests {
 
     #[test]
     fn vista_camera_keeps_playing_through_photo_publication_before_the_stop_and_ack() {
+        use nfs_content::collectibles::Kind;
+        for publication_delay in [0, 30_000] {
+            check_photo_timing(Kind::Vista, 3_500, publication_delay);
+        }
+        check_photo_timing(Kind::Urbex, 5_500, 0);
+    }
+
+    fn check_photo_timing(
+        kind: nfs_content::collectibles::Kind,
+        photo_delay: u64,
+        publication_delay: u64,
+    ) {
         use crate::net::players::test_wire;
         use nfs_world::replication::{entity, sublevel};
         let (mut listener, participant, _) = at_drive_boundary();
         super::super::tests::send_all(&mut listener);
-        let view = fixture_view();
+        let mut view = fixture_view();
+        view.kind = kind;
+        view.duration_ms = 6_000;
         let key = crate::persistent::key(&view.id);
         let mut host = test_wire::session_host();
         for section in split_scenes(
@@ -1690,7 +1707,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .observe_sent(start, |id| id == camera, 0, launch_entry);
-        let photo_at = start + view.duration_ms - view.photo.hold_ms;
+        let photo_at = start + photo_delay;
         listener.advance_vistas(photo_at - 1).unwrap();
         assert!(listener.pending.is_empty());
         listener
@@ -1744,7 +1761,7 @@ mod tests {
         test_wire::flush(&mut listener, &mut host).unwrap();
         // A full outgoing window holds both finish events and Stop until the
         // photograph has actually been published for its entire native hold.
-        let publication = photo_at + 30_000;
+        let publication = photo_at + 101 + publication_delay;
         listener.observe_vista_publication(&host, publication);
         listener.advance_vistas(publication).unwrap();
         assert!(listener.pending.is_empty() && listener.pending_rpcs.is_empty());
@@ -1755,17 +1772,12 @@ mod tests {
             0,
             launch_entry,
         );
-        listener
-            .advance_vistas(publication + view.photo.hold_ms - 1)
-            .unwrap();
+        let stop_at = (start + 6_000).max(publication + view.photo.hold_ms);
+        listener.advance_vistas(stop_at - 1).unwrap();
         assert!(listener.pending_rpcs.is_empty());
         assert!(listener.players.objects().get(ghost).is_some());
-        listener
-            .advance_vistas(publication + view.photo.hold_ms)
-            .unwrap();
-        listener
-            .advance_vistas(publication + view.photo.hold_ms + 1)
-            .unwrap();
+        listener.advance_vistas(stop_at).unwrap();
+        listener.advance_vistas(stop_at + 1).unwrap();
         assert!(listener.players.objects().retired(ghost));
         assert_eq!(listener.pending.back().unwrap().deleted, [ghost]);
         assert!(
@@ -1886,6 +1898,7 @@ mod tests {
             |v| v.collectibles[0].hud.channel = site(79),
             |v| v.collectibles[0].hud.total = site(79),
             |v| v.vista_views.clear(),
+            |v| v.vista_views[0].kind = Kind::Urbex,
             |v| v.vista_views[0].accept = site(77),
             |v| v.vista_views[0].launcher = site(77),
             |v| v.vista_views[0].duration_ms = 120_001,
@@ -1938,6 +1951,20 @@ mod tests {
             ..Default::default()
         };
         assert!(volumes.validate_collectibles(&roster, &installed).is_ok());
+        let mut mixed_roster = roster.clone();
+        mixed_roster.get_mut(&volumes.vista_views[1].id).unwrap().0 = Kind::Urbex;
+        assert!(
+            volumes
+                .validate_collectibles(&mixed_roster, &installed)
+                .is_err()
+        );
+        let mut mixed = volumes.clone();
+        mixed.vista_views[1].kind = Kind::Urbex;
+        assert!(
+            mixed
+                .validate_collectibles(&mixed_roster, &installed)
+                .is_ok()
+        );
         let (first, second) = volumes.vista_views.split_at_mut(1);
         std::mem::swap(&mut first[0].accept, &mut second[0].accept);
         assert!(volumes.validate_collectibles(&roster, &installed).is_err());

@@ -41,14 +41,14 @@ impl Publication {
 enum Phase {
     Starting {
         launch: Option<Publication>,
-        until_photo_ms: u64,
     },
     Viewing {
-        photo_at: u64,
+        started_at: u64,
     },
     PhotoQueued {
         ghost: u16,
         hold_ms: u64,
+        camera_end: u64,
     },
     ShowingPhoto {
         ghost: u16,
@@ -127,11 +127,7 @@ pub(super) fn start(
             participant,
             mode,
             camera,
-            phase: Phase::Starting {
-                launch: None,
-                // Fit the photograph's authored hold into the end of the camera delay.
-                until_photo_ms: view.duration_ms.saturating_sub(view.photo.hold_ms),
-            },
+            phase: Phase::Starting { launch: None },
         },
         records,
     ))
@@ -139,6 +135,7 @@ pub(super) fn start(
 
 // The transport already retries reliable calls. Expiry releases the view without awarding it.
 pub(super) const ACK_TIMEOUT_MS: u64 = 15_000;
+const VISTA_PHOTO_DELAY_MS: u64 = 3_500;
 
 impl Playing {
     pub fn ack_deadline(&self) -> Option<u64> {
@@ -150,7 +147,7 @@ impl Playing {
 
     pub fn admitted(&mut self, rpc: HostRpc, publication: Publication) {
         match (&mut self.phase, rpc) {
-            (Phase::Starting { launch, .. }, HostRpc::GameMode(call))
+            (Phase::Starting { launch }, HostRpc::GameMode(call))
                 if call.method == 4 && call.reference == Some(self.mode) =>
             {
                 *launch = Some(publication)
@@ -176,13 +173,16 @@ impl Playing {
         self.phase = match self.phase {
             Phase::Starting {
                 launch: Some(launch),
-                until_photo_ms,
-            } if launch.sent(rpcs, entries) && object_sent(self.camera) => Phase::Viewing {
-                photo_at: now.saturating_add(until_photo_ms),
-            },
-            Phase::PhotoQueued { ghost, hold_ms } if object_sent(ghost) => Phase::ShowingPhoto {
+            } if launch.sent(rpcs, entries) && object_sent(self.camera) => {
+                Phase::Viewing { started_at: now }
+            }
+            Phase::PhotoQueued {
                 ghost,
-                stop_at: now.saturating_add(hold_ms),
+                hold_ms,
+                camera_end,
+            } if object_sent(ghost) => Phase::ShowingPhoto {
+                ghost,
+                stop_at: camera_end.max(now.saturating_add(hold_ms)),
             },
             Phase::Stopping { stop: Some(stop) } if stop.sent(rpcs, entries) => {
                 Phase::AwaitingAck {
@@ -231,9 +231,17 @@ impl Playing {
         if pending.len() >= MAX_PENDING {
             return Ok(());
         }
-        if let Phase::Viewing { photo_at } = self.phase
-            && now >= photo_at
-        {
+        if let Phase::Viewing { started_at } = self.phase {
+            // Short views still leave time for their authored photo effect.
+            let latest = view.duration_ms.saturating_sub(view.photo.hold_ms);
+            let delay = if view.kind == nfs_content::collectibles::Kind::Vista {
+                VISTA_PHOTO_DELAY_MS.min(latest)
+            } else {
+                latest
+            };
+            if now < started_at.saturating_add(delay) {
+                return Ok(());
+            }
             let mut staged = players.clone();
             let (ghost, sections) = photo::capture(&mut staged, view, self.participant)?;
             if sections.len() <= MAX_PENDING - pending.len() {
@@ -242,6 +250,7 @@ impl Playing {
                 self.phase = Phase::PhotoQueued {
                     ghost,
                     hold_ms: view.photo.hold_ms,
+                    camera_end: started_at.saturating_add(view.duration_ms),
                 };
             }
             return Ok(());
@@ -278,9 +287,10 @@ impl Playing {
         }));
         self.phase = Phase::Stopping { stop: None };
         tracing::info!(
+            spot = %view.id,
             participant = self.participant,
             camera = self.camera,
-            "vista playback stop staged"
+            "collectible playback stop staged"
         );
         Ok(())
     }
@@ -333,7 +343,7 @@ impl PlayerListener {
                     let section = active.retire(&mut self.players)?;
                     self.pending_rpcs.extend(prompt);
                     self.pending.push_back(section);
-                    tracing::info!(spot=%view.id, "vista acknowledgement timed out");
+                    tracing::info!(spot=%view.id, "collectible playback acknowledgement timed out");
                     self.vista = None;
                 }
             } else {

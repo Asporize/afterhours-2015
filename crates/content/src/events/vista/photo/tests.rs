@@ -23,19 +23,25 @@ fn site(asset: &str, object: usize) -> Site {
     site.key.1 = object;
     site
 }
-fn fixture(selection: i32, clock: &str, expected_id: &str) -> Result<(Site, u64), Error> {
+fn fixture(
+    selection: i32,
+    clock: &str,
+    expected_id: &str,
+    kind: SpotKind,
+) -> Result<(Site, u64), Error> {
     let mut memory = Memory::default();
     memory.put(
         "a",
         0,
         "ParticipantLogicBlueprint",
         &[
-            ("Objects", Value::Array((1..=7).map(local).collect())),
+            ("Objects", Value::Array((1..=8).map(local).collect())),
             (
                 "PropertyConnections",
                 Value::Array(vec![
                     edge(local(7), 11, local(3), port("Selected")),
                     edge(local(7), 12, local(4), port("EventId")),
+                    edge(local(7), 12, local(8), port("EventId")),
                 ]),
             ),
             (
@@ -44,6 +50,7 @@ fn fixture(selection: i32, clock: &str, expected_id: &str) -> Result<(Site, u64)
                     event(1, "Init", 3, "In"),
                     event(1, "Init", 5, "In"),
                     event(3, "VistaScreenshot", 4, "TakeScreenshot"),
+                    event(3, "UrbexScreenshot", 8, "TakeScreenshot"),
                     event(5, "Out", 2, "SetFalse"),
                     event(6, "Out", 2, "SetFalse"),
                 ]),
@@ -59,7 +66,7 @@ fn fixture(selection: i32, clock: &str, expected_id: &str) -> Result<(Site, u64)
         &[(
             "Events",
             Value::Array(
-                ["DonorCarScreenshot", "VistaScreenshot"]
+                ["DonorCarScreenshot", "VistaScreenshot", "UrbexScreenshot"]
                     .into_iter()
                     .map(|s| Value::String(s.into()))
                     .collect(),
@@ -75,6 +82,12 @@ fn fixture(selection: i32, clock: &str, expected_id: &str) -> Result<(Site, u64)
         4,
         "ScreenshotTriggerEntityData",
         &[("ScreenshotType", subtype("ScreenshotType_CollectibleVista"))],
+    );
+    memory.put(
+        "a",
+        8,
+        "ScreenshotTriggerEntityData",
+        &[("ScreenshotType", subtype("ScreenshotType_CollectibleUrbex"))],
     );
     for (index, seconds, autostart) in [(5, 0.75, false), (6, 14., true)] {
         memory.put(
@@ -136,15 +149,27 @@ fn fixture(selection: i32, clock: &str, expected_id: &str) -> Result<(Site, u64)
         &site("a", 1),
         &BTreeMap::from([(site("a", 7), site("b", 1))]),
         expected_id,
+        kind,
     )
 }
 #[test]
 fn placed_photo_checks_the_selected_event_and_uses_the_initialization_timer() {
     assert_eq!(
-        fixture(1, "TimeDeltaType_World", "View_A").unwrap(),
+        fixture(1, "TimeDeltaType_World", "View_A", SpotKind::Vista).unwrap(),
         (site("b", 3), 750)
     );
-    assert!(fixture(0, "TimeDeltaType_World", "View_A").is_err());
-    assert!(fixture(1, "TimeDeltaType_None", "View_A").is_err());
-    assert!(fixture(1, "TimeDeltaType_World", "View_B").is_err());
+    assert!(fixture(0, "TimeDeltaType_World", "View_A", SpotKind::Vista).is_err());
+    assert!(fixture(1, "TimeDeltaType_None", "View_A", SpotKind::Vista).is_err());
+    assert!(fixture(1, "TimeDeltaType_World", "View_B", SpotKind::Vista).is_err());
+}
+
+#[test]
+fn placed_urbex_photo_requires_its_own_selector_and_trigger() {
+    assert_eq!(
+        fixture(2, "TimeDeltaType_World", "View_A", SpotKind::Urbex).unwrap(),
+        (site("b", 3), 750)
+    );
+    assert!(fixture(1, "TimeDeltaType_World", "View_A", SpotKind::Urbex).is_err());
+    assert!(fixture(2, "TimeDeltaType_World", "View_A", SpotKind::Vista).is_err());
+    assert!(fixture(2, "TimeDeltaType_World", "View_A", SpotKind::Donor).is_err());
 }

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The original Vista photograph is a participant logic activated by the placed
+//! The photograph is a participant logic activated by the placed Vista or Urbex
 //! collectible. Its client-local selector takes the screenshot on initialization.
 use super::*;
 
@@ -70,7 +70,7 @@ impl AssetIndex {
         if views.is_empty() {
             return Ok(());
         }
-        let bad_cache = || Error::Cache("prepared Vista photo binding");
+        let bad_cache = || Error::Cache("prepared view photo binding");
         let mut wanted = BTreeMap::<u32, BTreeMap<usize, &View>>::new();
         for v in views {
             if wanted
@@ -109,11 +109,16 @@ impl AssetIndex {
                 .ok_or_else(bad_cache)?;
             let nodes = graph.read(root.clone())?;
             let mut photos = Vec::new();
-            for node in nodes.iter().filter(|n| {
-                n.object.class == LAUNCHER && n.site.key.0 == "gameplay/collectibles/vistaprefab"
-            }) {
+            for node in nodes.iter().filter(|n| n.object.class == LAUNCHER) {
+                let Some(kind) = SpotKind::from_prefab(&node.site.key.0).filter(|k| k.is_view())
+                else {
+                    continue;
+                };
                 let (_, serializer) = lookup.endpoint(&mut graph, &node.site)?;
-                let cached = expected.remove(&serializer).ok_or_else(bad_cache)?;
+                let cached = expected
+                    .remove(&serializer)
+                    .filter(|v| v.kind == kind)
+                    .ok_or_else(bad_cache)?;
                 photos.push((
                     cached,
                     placed(
@@ -123,6 +128,7 @@ impl AssetIndex {
                         &node.site,
                         &rules,
                         &cached.id,
+                        kind,
                     )?,
                 ));
             }
@@ -151,6 +157,7 @@ pub(super) fn placed(
     launcher: &Site,
     rules: &Rules,
     expected_id: &str,
+    kind: SpotKind,
 ) -> Result<Placed, Error> {
     let mut spawners = nodes.iter().filter(|n| {
         n.object.class == "ParticipantLogicSpawnerEntityData"
@@ -191,7 +198,7 @@ pub(super) fn placed(
             },
         );
     }
-    let (event_id, hold_ms) = configuration(graph, &photo, root, &channels, expected_id)?;
+    let (event_id, hold_ms) = configuration(graph, &photo, root, &channels, expected_id, kind)?;
     let (scene_key, serializer) = scenes.endpoint(graph, &event_id)?;
     Ok(Placed {
         blueprint,
@@ -213,12 +220,18 @@ fn configuration<S: Source>(
     root: &Site,
     channels: &BTreeMap<Site, Site>,
     expected_id: &str,
+    kind: SpotKind,
 ) -> Result<(Site, u64), Error> {
+    let (event, screenshot_type) = match kind {
+        SpotKind::Vista => ("VistaScreenshot", "ScreenshotType_CollectibleVista"),
+        SpotKind::Urbex => ("UrbexScreenshot", "ScreenshotType_CollectibleUrbex"),
+        _ => return Err(bad("unexpected collectible photo kind")),
+    };
     let port = |s: &str| nfs_frostbite::name_hash(s.as_bytes());
     let mut triggers = nodes.iter().filter(|n| {
         n.object.class == "ScreenshotTriggerEntityData"
             && matches!(n.object.fields.get("ScreenshotType"), Some(Value::Enum {name: Some(name),..})
-                if name == "ScreenshotType_CollectibleVista")
+                if name == screenshot_type)
     });
     let trigger = &triggers
         .next()
@@ -251,8 +264,8 @@ fn configuration<S: Source>(
         .and_then(|a| a.get(selection))
         .and_then(Value::as_str);
     let shot = graph.event_sources(trigger, port("TakeScreenshot"))?;
-    if name != Some("VistaScreenshot")
-        || !matches!(shot.as_slice(), [(source, id)] if source == select && *id == port("VistaScreenshot"))
+    if name != Some(event)
+        || !matches!(shot.as_slice(), [(source, id)] if source == select && *id == port(event))
     {
         return Err(bad("Vista screenshot selection"));
     }

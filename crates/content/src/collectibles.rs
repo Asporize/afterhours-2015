@@ -11,11 +11,28 @@ use std::collections::BTreeMap;
 mod hud;
 pub use hud::Hud;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Donut,
     Vista,
     Donor,
+    Urbex,
+}
+
+impl Kind {
+    pub(crate) fn from_prefab(name: &str) -> Option<Self> {
+        match name {
+            "gameplay/collectibles/vistaprefab" => Some(Self::Vista),
+            "gameplay/collectibles/urbexprefab" => Some(Self::Urbex),
+            "gameplay/collectibles/donutprefab" => Some(Self::Donut),
+            "gameplay/collectibles/donorcarprefab" => Some(Self::Donor),
+            _ => None,
+        }
+    }
+
+    pub fn is_view(self) -> bool {
+        matches!(self, Self::Vista | Self::Urbex)
+    }
 }
 
 impl AssetIndex {
@@ -67,12 +84,14 @@ impl AssetIndex {
             let (kind, part) = match (text("CollectibleType")?, award) {
                 ("ID_COLLECTIBLE_DRIFTSPOT", Some(Pointer::Null)) => (Kind::Donut, None),
                 ("ID_COLLECTIBLES_VISTA", Some(Pointer::Null)) => (Kind::Vista, None),
+                ("ID_COLLECTIBLES_URBEX", Some(Pointer::Null)) => (Kind::Urbex, None),
                 ("ID_COLLECTIBLES_DONORCAR", Some(Pointer::Import { instance, .. })) => {
                     (Kind::Donor, Some(instance))
                 }
                 (
                     "ID_COLLECTIBLE_DRIFTSPOT"
                     | "ID_COLLECTIBLES_VISTA"
+                    | "ID_COLLECTIBLES_URBEX"
                     | "ID_COLLECTIBLES_DONORCAR",
                     _,
                 ) => return Err(invalid()),
@@ -185,7 +204,7 @@ impl AssetIndex {
             Graph, bad,
             scenes::{SceneLookup, scene_roots},
         };
-        let roster = self.collectible_spots()?;
+        let roster = self.collectible_roster()?;
         let messages = self.message_catalog()?;
         let rules = self.identity.scenes.clone();
         let startup = self.startup_entries(&rules.level)?;
@@ -206,15 +225,13 @@ impl AssetIndex {
             let nodes = Graph::new(&mut self.assets).read(root)?;
             let hud_assets = hud::registrations(self, scene, &startup, &nodes)?;
             let mut graph = Graph::new(&mut self.assets);
-            for node in nodes.iter().filter(|n| {
-                n.object.class == "VolumeParticipantSetFilterEntityData"
-                    && matches!(
-                        n.site.key.0.as_str(),
-                        "gameplay/collectibles/vistaprefab"
-                            | "gameplay/collectibles/donutprefab"
-                            | "gameplay/collectibles/donorcarprefab"
-                    )
-            }) {
+            for node in nodes
+                .iter()
+                .filter(|n| n.object.class == "VolumeParticipantSetFilterEntityData")
+            {
+                let Some(kind) = Kind::from_prefab(&node.site.key.0) else {
+                    continue;
+                };
                 let mut instance = node.site.clone();
                 let frame = instance
                     .parents
@@ -228,15 +245,19 @@ impl AssetIndex {
                     .fields
                     .get("DefaultString")
                     .and_then(Value::as_str)
-                    .filter(|id| source.class == "StringEntityData" && roster.contains_key(*id))
-                    .ok_or_else(|| bad("unresolved collectible key"))?
-                    .to_owned();
+                    .filter(|_| source.class == "StringEntityData")
+                    .ok_or_else(|| bad("unresolved collectible key"))?;
+                let (_, spot) = roster
+                    .get(id)
+                    .filter(|(entry_kind, _)| *entry_kind == kind)
+                    .ok_or_else(|| bad("placed collectible disagrees with roster"))?;
+                let id = id.to_owned();
                 if !seen.insert(id.clone()) {
                     return Err(bad("duplicate placed collectible"));
                 }
                 // The placed key and its sender live in the same world part.
                 // Donor and message asset ordinals do not have the same ordering.
-                let message_hash = if node.site.key.0 == "gameplay/collectibles/donorcarprefab" {
+                let message_hash = if kind == Kind::Donor {
                     let objects = graph.source.objects(&input.site.key.0)?;
                     let mut senders = objects
                         .iter()
@@ -267,8 +288,7 @@ impl AssetIndex {
                 } else {
                     None
                 };
-                let interactive = message_hash.is_some()
-                    || node.site.key.0 == "gameplay/collectibles/vistaprefab";
+                let interactive = kind.is_view() || kind == Kind::Donor;
                 let bounds = Bounds::read(&mut graph, &node.site)?;
                 let sibling = |class: &str| {
                     let mut matches = nodes.iter().filter(|n| {
@@ -285,7 +305,7 @@ impl AssetIndex {
                     }
                     Ok(site)
                 };
-                let donut = if node.site.key.0 == "gameplay/collectibles/donutprefab" {
+                let donut = if kind == Kind::Donut {
                     let launcher = sibling("SimpleGameModeLauncherEntityData")?;
                     Some(donut_configuration(&mut graph, launcher)?)
                 } else {
@@ -311,9 +331,7 @@ impl AssetIndex {
                 let donor = if let Some(message_hash) = message_hash {
                     Some(Donor {
                         message_hash,
-                        part: roster[&id]
-                            .part
-                            .ok_or_else(|| bad("missing donor reward"))?,
+                        part: spot.part.ok_or_else(|| bad("missing donor reward"))?,
                     })
                 } else {
                     None
