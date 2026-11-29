@@ -526,6 +526,14 @@ impl PlayerListener {
             "world volume batch"
         );
         self.pending_rpcs.extend(calls);
+        for change in &changes {
+            if !change.join
+                && let Some(participant) = change.participant
+                && let Some(presence) = self.activity_inside.get_mut(&(participant, change.site))
+            {
+                presence.inside = false;
+            }
+        }
         let world = self.players.objects();
         self.world_volumes
             .commit(&content.volumes, &changes, |site| {
@@ -1229,6 +1237,7 @@ mod tests {
                 prompt: Some(prompt),
                 accept: Some(site(30)),
                 bounds: test_bounds([0.; 3]),
+                hud: fixture_hud(),
                 donut: None,
                 donor: None,
                 launcher: site(32),
@@ -1289,6 +1298,7 @@ mod tests {
             donor: None,
             prompt: Some(site(31)),
             bounds,
+            hud: fixture_hud(),
             donut: None,
         }
     }
@@ -1478,6 +1488,7 @@ mod tests {
             prompt: None,
             accept: None,
             bounds: test_bounds([0.; 3]),
+            hud: fixture_hud(),
             donut: Some(donut_query()),
         };
         let vista = vista_placement(&view, test_bounds([0.; 3]));
@@ -1489,6 +1500,7 @@ mod tests {
             prompt: Some(site(index + 3)),
             accept: Some(site(index + 4)),
             bounds: test_bounds([0.; 3]),
+            hud: fixture_hud(),
             donut: None,
             donor: Some(nfs_content::collectibles::Donor {
                 part: [2; 16],
@@ -1549,6 +1561,8 @@ mod tests {
                     .max_linear_velocity += 1.
             },
             |v| v.collectibles[1].bounds.center[0] += 5.,
+            |v| v.collectibles[0].hud.channel = site(79),
+            |v| v.collectibles[0].hud.total = site(79),
             |v| v.vista_views.clear(),
             |v| v.vista_views[0].accept = site(77),
             |v| v.vista_views[0].launcher = site(77),
@@ -1708,6 +1722,31 @@ mod tests {
             .unwrap();
     }
 
+    fn fixture_hud() -> nfs_content::collectibles::Hud {
+        use nfs_world::replication::entity::{Kind, creation::Asset};
+        nfs_content::collectibles::Hud {
+            asset: Asset {
+                bundle: 77,
+                type_id: 3,
+                local_index: 0,
+            },
+            catalog: vec![(3, 1)],
+            sub_id: 1,
+            bus_count: 1,
+            fields: vec![
+                Kind::Root,
+                Kind::BoolProperty,
+                Kind::I32Property,
+                Kind::RpcReference,
+            ],
+            channel: site(55),
+            total: Site {
+                scene_key: 910,
+                serializer: 1,
+            },
+        }
+    }
+
     fn donut_query() -> nfs_world::scoring::donut::Configuration {
         nfs_world::scoring::donut::Configuration {
             min_linear_velocity: 3.,
@@ -1716,6 +1755,127 @@ mod tests {
             time_in_donut_threshold: 0.,
             allow_donuts_in_reverse: false,
         }
+    }
+
+    #[test]
+    fn collectible_hud_tracks_its_placed_channel_group_and_committed_profile() {
+        use super::super::tests::send;
+        use crate::persistent::key;
+        use nfs_protocol::world::rpc::Serial;
+        use nfs_world::replication::{entity, sublevel};
+        let (mut listener, participant, _) = at_drive_boundary();
+        listener.advance_prologue().unwrap();
+        super::super::tests::send_all(&mut listener);
+        let (car, bounds) = car_outside_spot(&mut listener, participant);
+        listener.world_cars.insert(car, (participant, true));
+        let profile =
+            sublevel::Profile::new(false, &[sublevel::Kind::Noop, sublevel::Kind::I32Property])
+                .unwrap();
+        let fields = sublevel::ordinary::unpopulated(&profile).unwrap();
+        let scenes = sublevel::Content::new(vec![(910, profile)]).unwrap();
+        let group =
+            sublevel::ordinary::creation(78, 910, None, Serial::new(0).unwrap(), &fields, &scenes)
+                .unwrap();
+        listener
+            .players
+            .create_scenes(&[78], vec![group], &scenes)
+            .unwrap();
+        let mut spot = vista_placement(&fixture_view(), bounds);
+        spot.id = "spot".into();
+        spot.volume = site(70);
+        let mut other = spot.clone();
+        other.id = "earlier".into();
+        other.volume = site(71);
+        let mut donor = spot.clone();
+        donor.id = "different_group".into();
+        donor.volume = site(72);
+        donor.hud.total.scene_key = 911;
+        let spots = &mut Arc::make_mut(listener.prologue.as_mut().unwrap())
+            .volumes
+            .collectibles;
+        spots.extend([spot.clone(), other, donor]);
+        let (_, _, mut snapshot) = crate::progression::tests::local();
+        let catalog = crate::progression::tests::tables();
+        let mut save = |listener: &mut PlayerListener, id: &str| {
+            snapshot
+                .tables
+                .get_mut(&key("CollectiblesTable"))
+                .unwrap()
+                .rows
+                .entry(key(id).into())
+                .or_default()
+                .insert(key("Collected"), nfs_storage::tables::Value::Int(1));
+            listener.persistent = Some(Arc::new(catalog.view(&snapshot).unwrap()));
+        };
+        save(&mut listener, "earlier");
+        save(&mut listener, "different_group");
+        let (scene, selector) = listener.players.objects().scene_endpoint(909, 70).unwrap();
+        let cross = |listener: &mut PlayerListener, frame, method| {
+            assert!(send(
+                listener,
+                frame,
+                47,
+                crossing(scene, selector, participant, method, 0).span()
+            ));
+        };
+        cross(&mut listener, 1, 2);
+        listener.advance_collectible_huds().unwrap();
+        assert!(listener.collectible_huds.is_empty());
+        park_car(&mut listener, car, bounds.center);
+        listener.session_backlog = MAX_PENDING;
+        listener.advance_collectible_huds().unwrap();
+        assert!(listener.collectible_huds.is_empty());
+        listener.session_backlog = 0;
+        listener.advance_collectible_huds().unwrap();
+        let section = listener.pending.back().unwrap();
+        let [total, hud] = section.records.as_slice() else {
+            panic!("total and HUD expected");
+        };
+        assert!(
+            matches!(&total.update, replication::Update::SubLevel{fields,..} if fields[1] == Some(sublevel::Update::I32Property(Some(2))))
+        );
+        let ghost = hud.id;
+        let channel = listener
+            .players
+            .objects()
+            .scene_endpoint(spot.hud.channel.scene_key, spot.hud.channel.serializer)
+            .unwrap();
+        let initial = |record: &replication::Record, collected, count| {
+            let Some(replication::Initial::Entity { prefix, fields }) = &record.initial else {
+                panic!("HUD creation expected");
+            };
+            assert_eq!(prefix.asset, spot.hud.asset);
+            assert!(
+                matches!(fields[0], entity::Initial::Root{reference,..} if reference == participant)
+            );
+            assert_eq!(fields[1], entity::Initial::BoolProperty(Some(collected)));
+            assert_eq!(fields[2], entity::Initial::I32Property(Some(count)));
+            assert!(
+                matches!(fields[3],entity::Initial::RpcReference{reference,target_selector,..} if (reference,target_selector)==channel)
+            );
+        };
+        initial(hud, false, 1);
+        save(&mut listener, "spot");
+        listener.advance_collectible_huds().unwrap();
+        let delta = &listener.pending.back().unwrap().records[0];
+        assert_eq!(delta.id, ghost);
+        assert!(
+            matches!(&delta.update,replication::Update::Entity{fields,..} if fields[1]==Some(entity::Update::BoolProperty(Some(true))) && fields[2]==Some(entity::Update::I32Property(Some(2))))
+        );
+        let n = listener.pending.len();
+        listener.advance_collectible_huds().unwrap();
+        assert_eq!(listener.pending.len(), n);
+        cross(&mut listener, 2, 3);
+        listener.advance_collectible_huds().unwrap();
+        assert_eq!(listener.pending.back().unwrap().deleted, vec![ghost]);
+        cross(&mut listener, 3, 2);
+        listener.advance_collectible_huds().unwrap();
+        initial(
+            listener.pending.back().unwrap().records.last().unwrap(),
+            true,
+            2,
+        );
+        assert!(listener.story_pending.is_empty());
     }
 
     #[test]
@@ -1731,6 +1891,7 @@ mod tests {
             collected,
             launcher: site(32),
             bounds: test_bounds([0.; 3]),
+            hud: fixture_hud(),
             donut: Some(donut_query()),
             prompt: None,
             accept: None,
@@ -1801,6 +1962,7 @@ mod tests {
                 id: id.into(),
                 volume,
                 bounds,
+                hud: fixture_hud(),
                 donut: Some(donut_query()),
                 donor: None,
                 accept: None,
@@ -1907,6 +2069,7 @@ mod tests {
                     message_hash: 19,
                 }),
                 bounds,
+                hud: fixture_hud(),
                 donut: None,
                 launcher: site(32),
                 collected: site(33),

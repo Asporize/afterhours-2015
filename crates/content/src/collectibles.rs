@@ -8,6 +8,9 @@ use nfs_frostbite::ebx::{Pointer, Value};
 use nfs_services::collectibles::Spot;
 use std::collections::BTreeMap;
 
+mod hud;
+pub use hud::Hud;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
     Donut,
@@ -91,6 +94,7 @@ pub struct Placement {
     /// Query installed on the participant logic spawned by this spot's game mode.
     pub donut: Option<nfs_world::scoring::donut::Configuration>,
     pub bounds: Bounds,
+    pub hud: Hud,
     /// Set membership controlling the local interaction prompt.
     pub prompt: Option<crate::events::discovery::Endpoint>,
     /// Local participant event belonging to this placed interactive spot.
@@ -185,9 +189,8 @@ impl AssetIndex {
         let messages = self.message_catalog()?;
         let rules = self.identity.scenes.clone();
         let startup = self.startup_entries(&rules.level)?;
-        let mut graph = Graph::new(&mut self.assets);
         let mut lookup = SceneLookup {
-            roots: scene_roots(&mut graph, &rules.level, &startup)?,
+            roots: scene_roots(&mut Graph::new(&mut self.assets), &rules.level, &startup)?,
             rules: &rules,
             endpoints: Default::default(),
             loaded: Default::default(),
@@ -200,7 +203,9 @@ impl AssetIndex {
                 .get(&scene.to_lowercase())
                 .ok_or_else(|| bad("collectible scene missing"))?
                 .clone();
-            let nodes = graph.read(root)?;
+            let nodes = Graph::new(&mut self.assets).read(root)?;
+            let hud_assets = hud::registrations(self, scene, &startup, &nodes)?;
+            let mut graph = Graph::new(&mut self.assets);
             for node in nodes.iter().filter(|n| {
                 n.object.class == "VolumeParticipantSetFilterEntityData"
                     && matches!(
@@ -286,6 +291,15 @@ impl AssetIndex {
                 } else {
                     None
                 };
+                let hud = hud::placed(
+                    &mut graph,
+                    &mut lookup,
+                    &nodes,
+                    &node.site,
+                    &instance,
+                    &self.identity.participant_logic,
+                    &hud_assets,
+                )?;
                 let mut endpoint = |class: &str| -> Result<Endpoint, Error> {
                     let site = sibling(class)?;
                     let (scene_key, serializer) = lookup.endpoint(&mut graph, site)?;
@@ -314,6 +328,7 @@ impl AssetIndex {
                 };
                 placements.push(Placement {
                     id,
+                    hud,
                     prompt,
                     accept,
                     donor,

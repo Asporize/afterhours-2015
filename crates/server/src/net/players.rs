@@ -21,6 +21,7 @@ mod activation;
 mod activities;
 mod challenges;
 mod client_info;
+mod collectible_hud;
 mod crashing;
 mod customization;
 mod diagnostics;
@@ -201,6 +202,7 @@ pub(super) struct PlayerListener {
     tutorial_samples: BTreeMap<u16, ([f64; 3], f64)>,
     /// Last reported inside value per participant and assigned volume.
     vista: Option<vista::Playing>,
+    collectible_huds: BTreeMap<u16, collectible_hud::Active>,
     collected_markers: BTreeSet<(u16, u16)>,
     activity_inside: activities::Inside,
     /// Participants whose client reported a licence this session.
@@ -1051,6 +1053,7 @@ impl PlayerListener {
             tutorials: BTreeMap::new(),
             tutorial_samples: BTreeMap::new(),
             vista: None,
+            collectible_huds: BTreeMap::new(),
             collected_markers: Default::default(),
             activity_inside: BTreeMap::new(),
             licence_reported: BTreeSet::new(),
